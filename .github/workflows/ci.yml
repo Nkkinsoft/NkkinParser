@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Build and test (net10.0 and net11.0)
+        run: dotnet test -c Release
+      - name: Pack (validates the API against 3.0.0)
+        run: dotnet pack NkkinParser/NkkinParser.csproj -c Release -o artifacts
+
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Fetch html5lib tree-construction cases
+        run: scripts/fetch-html5lib.sh "$RUNNER_TEMP/html5lib"
+      - name: Conformance floors
+        env:
+          HTML5LIB_DIR: ${{ runner.temp }}/html5lib
+          HTML5LIB_MIN: "92"
+          HTML5LIB_FRAGMENT_MIN: "90"
+        run: dotnet test -c Release -f net11.0 --filter "FullyQualifiedName~Html5LibConformance"

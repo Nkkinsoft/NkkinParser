@@ -1,5 +1,4 @@
 using Xunit;
-using NkkinParser;
 
 namespace NkkinParser.Tests;
 
@@ -11,7 +10,7 @@ public class SerializationTests
         var html = "<div id=\"main\" class=\"container\"><p>Hello World</p><!-- comment --></div>";
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
-        
+
         var serialized = HtmlSerializer.Serialize(doc);
         Assert.Contains("<div id=\"main\" class=\"container\">", serialized);
         Assert.Contains("<p>Hello World</p>", serialized);
@@ -25,7 +24,7 @@ public class SerializationTests
         var html = "<div title=\"&quot;quoted&quot; &amp; more\"></div>";
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
-        
+
         var serialized = HtmlSerializer.Serialize(doc);
         // The parser decodes it, then serializer re-encodes it.
         // Input: "quoted" & more
@@ -40,13 +39,14 @@ public class SerializationTests
         var htmlBuilder = new System.Text.StringBuilder();
         for (int i = 0; i < 1000; i++) htmlBuilder.Append("<div>");
         for (int i = 0; i < 1000; i++) htmlBuilder.Append("</div>");
-        
+
         using var parser = new HtmlParser(htmlBuilder.ToString());
         var doc = parser.Parse();
-        
+
         // This would traditionally cause StackOverflow if recursive
         var serialized = HtmlSerializer.Serialize(doc);
-        Assert.Equal(11013, serialized.Length);
+        // 1000 nested divs plus the implied <head></head><body></body>.
+        Assert.Equal(11039, serialized.Length);
     }
 
     [Fact]
@@ -55,7 +55,7 @@ public class SerializationTests
         var html = "<div><img src='test.png'><br><hr></div>";
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
-        
+
         var serialized = HtmlSerializer.Serialize(doc);
         Assert.Contains("<img src=\"test.png\">", serialized);
         Assert.DoesNotContain("</img>", serialized);

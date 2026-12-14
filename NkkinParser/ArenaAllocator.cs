@@ -1,7 +1,8 @@
-﻿using System;
-using System.Collections.Generic;
+﻿using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace NkkinParser;
 
@@ -17,26 +18,60 @@ public sealed unsafe class ArenaAllocator : IDisposable
     private int _offset;
     private int _slabSize;
 
-    public ArenaAllocator(int slabSize = DefaultSlabSize)
+    // Opt-in: when false (the default), AllocateManaged/Dispose behave exactly as before -
+    // every call allocates a fresh managed object and Dispose only frees unmanaged slabs.
+    // When true, Dispose() returns this parse's DOM node objects to a shared, process-wide
+    // pool instead of discarding them, and AllocateManaged rents from that pool first. This
+    // is what makes "near-zero allocation" literally true across repeated parse/dispose
+    // cycles rather than merely batching disposal of freshly `new`'d objects.
+    //
+    // WARNING: with pooling enabled, the parsed Document tree (and everything reachable from
+    // it - Elements, Text, Comment, Doctype nodes) must not be read or held after the owning
+    // HtmlParser is disposed. Disposal can hand those exact objects to a later, unrelated
+    // parse, which will silently overwrite them.
+    private readonly bool _pooling;
+
+    private const int MaxPooledPerType = 8192;
+    private static readonly ConcurrentDictionary<Type, NodePool> _pools = new();
+
+    // ConcurrentBag.Count is O(threads) and takes locks, so the size is tracked separately.
+    private sealed class NodePool
     {
+        public readonly ConcurrentBag<object> Bag = new();
+        public int Count;
+    }
+
+    private bool _disposed;
+
+    /// <summary>Creates an arena.</summary>
+    /// <param name="slabSize">Size in bytes of each unmanaged slab.</param>
+    /// <param name="enablePooling">See the remarks on <see cref="HtmlParser"/>'s <c>enableNodePooling</c>.</param>
+    public ArenaAllocator(int slabSize = DefaultSlabSize, bool enablePooling = false)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(slabSize);
         _slabSize = slabSize;
-        AllocateNewSlab();
-        _currentManagedSlab = new object[4096];
-        _managedSlabs.Add(_currentManagedSlab);
-        _managedOffset = 0;
+        _pooling = enablePooling;
+        // Nothing is allocated up front: the parser itself never asks for unmanaged memory, and
+        // without pooling there is no reason to remember the nodes it creates. Allocating (and
+        // zeroing) a 64 KB native slab plus a 4,096-slot tracking array on every construction made
+        // a tiny parse cost ~39 KB of managed garbage and a 64 KB memset.
+        // No native memory yet, so nothing for the finalizer to do until a slab exists.
+        GC.SuppressFinalize(this);
     }
 
     private void AllocateNewSlab()
     {
+        if (_slabs.Count == 0) GC.ReRegisterForFinalize(this); // native memory now needs the safety net
         IntPtr ptr = Marshal.AllocHGlobal(_slabSize);
         _currentSlab = (byte*)ptr;
         _slabs.Add(ptr);
         _offset = 0;
-        
-        // Zero out memory if needed, but for our nodes we usually initialize all fields
-        Unsafe.InitBlock(_currentSlab, 0, (uint)_slabSize);
+
+        // Zero out memory using hardware intrinsics if available
+        ZeroMemory(_currentSlab, (nuint)_slabSize);
     }
 
+    /// <summary>Allocates zeroed, 8-byte-aligned unmanaged memory for one <typeparamref name="T"/>. Freed on <see cref="Dispose"/>.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T* Allocate<T>() where T : unmanaged
     {
@@ -44,14 +79,16 @@ public sealed unsafe class ArenaAllocator : IDisposable
         // Align to 8 bytes for performance
         int alignedSize = (size + 7) & ~7;
 
-        if (_offset + alignedSize > _slabSize)
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_currentSlab == null || _offset + alignedSize > _slabSize)
         {
             if (alignedSize > _slabSize)
             {
                 // For very large objects, allocate a custom slab
+                if (_slabs.Count == 0) GC.ReRegisterForFinalize(this);
                 IntPtr largePtr = Marshal.AllocHGlobal(alignedSize);
                 _slabs.Add(largePtr);
-                Unsafe.InitBlock((void*)largePtr, 0, (uint)alignedSize);
+                ZeroMemory((void*)largePtr, (nuint)alignedSize);
                 return (T*)largePtr;
             }
             AllocateNewSlab();
@@ -62,40 +99,171 @@ public sealed unsafe class ArenaAllocator : IDisposable
         return result;
     }
 
-    // Since we want to use classes for DOM nodes (for ease of use and inheritance), 
-    // but the user suggested "arena/pooled allocation", we can blend them.
-    // However, allocating managed objects in an arena is tricky without custom GC.
-    // Given the "unsafe" and "low-level" requirements, switching DOM nodes to structs
-    // or using Unsafe.AsPointer on managed objects (risky) is an option.
-    // Better: Use a pool of managed objects or a custom "ManagedArena" like the previous slab one,
-    // but optimized.
-
+    // Only used with pooling: the nodes this arena handed out, returned to the pool on Dispose.
     private readonly List<object[]> _managedSlabs = new();
     private int _managedOffset;
-    private object[] _currentManagedSlab;
+    private object[]? _currentManagedSlab;
 
+    /// <summary>Creates (or, with pooling, rents) a managed object whose lifetime is tied to this arena.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T AllocateManaged<T>() where T : class, new()
     {
+        if (!_pooling) return new T();
+
         if (_currentManagedSlab == null || _managedOffset >= _currentManagedSlab.Length)
         {
-            _currentManagedSlab = new object[4096];
+            // Start small and grow: most documents have far fewer than 4,096 nodes.
+            int size = _currentManagedSlab == null ? 256 : Math.Min(_currentManagedSlab.Length * 2, 4096);
+            _currentManagedSlab = new object[size];
             _managedSlabs.Add(_currentManagedSlab);
             _managedOffset = 0;
         }
 
-        T obj = new T();
+        T obj = TryRent<T>() ?? new T();
         _currentManagedSlab[_managedOffset++] = obj;
         return obj;
     }
 
+    private static T? TryRent<T>() where T : class, new()
+    {
+        // Nodes are reset when returned (see Dispose), so a rented one is already clean.
+        if (_pools.TryGetValue(typeof(T), out var pool) && pool.Bag.TryTake(out var obj))
+        {
+            Interlocked.Decrement(ref pool.Count);
+            return (T)obj;
+        }
+        return null;
+    }
+
+    /// <summary>Frees the unmanaged slabs and, when pooling is enabled, returns this parse's nodes to the shared pool.</summary>
     public void Dispose()
     {
-        foreach (var ptr in _slabs)
+        if (_disposed) return;
+        _disposed = true;
+
+        FreeSlabs();
+
+        if (_pooling)
         {
-            Marshal.FreeHGlobal(ptr);
+            foreach (var slab in _managedSlabs)
+            {
+                for (int i = 0; i < slab.Length; i++)
+                {
+                    var obj = slab[i];
+                    if (obj == null) break; // slabs fill front-to-back; only the last slab can be partial
+
+                    var pool = _pools.GetOrAdd(obj.GetType(), static _ => new NodePool());
+                    if (Volatile.Read(ref pool.Count) >= MaxPooledPerType) continue;
+
+                    // Reset now, not on rent: a pooled node must not keep its old subtree,
+                    // text and attribute buffers alive while it sits in the pool.
+                    (obj as Node)?.ResetForPool();
+                    pool.Bag.Add(obj);
+                    Interlocked.Increment(ref pool.Count);
+                }
+            }
         }
-        _slabs.Clear();
         _managedSlabs.Clear();
+        GC.SuppressFinalize(this);
+    }
+
+    // Safety net: an arena that is never disposed must not leak its unmanaged slabs forever.
+    // (Pooling is skipped here; only native memory is reclaimed.)
+    /// <summary>Frees any unmanaged slabs if the arena was never disposed.</summary>
+    ~ArenaAllocator() => FreeSlabs();
+
+    private void FreeSlabs()
+    {
+        foreach (var ptr in _slabs)
+            Marshal.FreeHGlobal(ptr);
+        _slabs.Clear();
+        _currentSlab = null;
+        _offset = 0;
+    }
+
+    // Hardware-accelerated memory zeroing using AVX2/SSE2 when available
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ZeroMemory(void* destination, nuint byteCount)
+    {
+        if (byteCount == 0) return;
+
+        // Use Vector256 (AVX2) for 32-byte chunks when available
+        if (Vector256.IsHardwareAccelerated && byteCount >= 32)
+        {
+            var zero = Vector256<byte>.Zero;
+            nuint offset = 0;
+            while (offset + 32 <= byteCount)
+            {
+                zero.Store((byte*)destination + offset);
+                offset += 32;
+            }
+            // Handle remaining bytes
+            if (offset < byteCount)
+            {
+                Unsafe.InitBlock((byte*)destination + offset, 0, (uint)(byteCount - offset));
+            }
+            return;
+        }
+
+        // Fallback to Vector128 (SSE2) for 16-byte chunks
+        if (Vector128.IsHardwareAccelerated && byteCount >= 16)
+        {
+            var zero = Vector128<byte>.Zero;
+            nuint offset = 0;
+            while (offset + 16 <= byteCount)
+            {
+                zero.Store((byte*)destination + offset);
+                offset += 16;
+            }
+            if (offset < byteCount)
+            {
+                Unsafe.InitBlock((byte*)destination + offset, 0, (uint)(byteCount - offset));
+            }
+            return;
+        }
+
+        // Scalar fallback
+        Unsafe.InitBlock(destination, 0, (uint)byteCount);
+    }
+
+    // Hardware-accelerated memory copy using AVX2/SSE2 when available
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static void CopyMemory(void* destination, void* source, nuint byteCount)
+    {
+        if (byteCount == 0) return;
+
+        if (Vector256.IsHardwareAccelerated && byteCount >= 32)
+        {
+            nuint offset = 0;
+            while (offset + 32 <= byteCount)
+            {
+                var chunk = Vector256.Load((byte*)source + offset);
+                chunk.Store((byte*)destination + offset);
+                offset += 32;
+            }
+            if (offset < byteCount)
+            {
+                Unsafe.CopyBlock((byte*)destination + offset, (byte*)source + offset, (uint)(byteCount - offset));
+            }
+            return;
+        }
+
+        if (Vector128.IsHardwareAccelerated && byteCount >= 16)
+        {
+            nuint offset = 0;
+            while (offset + 16 <= byteCount)
+            {
+                var chunk = Vector128.Load((byte*)source + offset);
+                chunk.Store((byte*)destination + offset);
+                offset += 16;
+            }
+            if (offset < byteCount)
+            {
+                Unsafe.CopyBlock((byte*)destination + offset, (byte*)source + offset, (uint)(byteCount - offset));
+            }
+            return;
+        }
+
+        Unsafe.CopyBlock(destination, source, (uint)byteCount);
     }
 }

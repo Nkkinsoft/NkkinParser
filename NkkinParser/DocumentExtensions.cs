@@ -1,41 +1,50 @@
-﻿using System.Collections.Generic;
-using System.Linq;
+using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using NkkinParser.Indexing;
 using NkkinParser.Selectors;
 
 namespace NkkinParser;
 
+/// <summary>CSS-selector queries over a parsed document. Selector text is compiled once and cached process-wide.</summary>
 public static class DocumentExtensions
 {
-    public static Element? QuerySelector(this Document doc, string selector, DocumentIndex? index = null)
-    {
-        var sel = new CompiledSelector(selector, index);
-        return sel.QuerySelectorAll(doc).FirstOrDefault();
-    }
+    private static readonly SelectorCache _cache = new SelectorCache(512);
 
-    public static List<Element> QuerySelectorAll(this Document doc, string selector, DocumentIndex? index = null)
-    {
-        var sel = new CompiledSelector(selector, index);
-        return sel.QuerySelectorAll(doc);
-    }
+    internal static CompiledSelector Compile(string selector) => _cache.GetOrAdd(selector);
 
-    public static async IAsyncEnumerable<Element> QuerySelectorAllAsync(this Document doc, string selector, DocumentIndex? index = null)
-    {
-        var sel = new CompiledSelector(selector, index);
-        // If index available, use candidate optimization
-        IEnumerable<Element> candidates = index != null ? sel.QuerySelectorAll(doc) : sel.QuerySelectorAll(doc);
+    /// <summary>Returns the first element matching <paramref name="selector"/>, or <see langword="null"/>. Stops at the first match.</summary>
+    public static Element? QuerySelector(this Document doc, string selector, DocumentIndex? index = null) =>
+        _cache.GetOrAdd(selector).QuerySelector(doc, index);
 
-        foreach (var e in candidates)
+    /// <summary>Returns all elements matching <paramref name="selector"/>, in document order.</summary>
+    public static ImmutableArray<Element> QuerySelectorAll(this Document doc, string selector, DocumentIndex? index = null) =>
+        _cache.GetOrAdd(selector).QuerySelectorAll(doc, index);
+
+    /// <summary>Asynchronous view over <see cref="QuerySelectorAll(Document, string, DocumentIndex?)"/>.</summary>
+    public static async IAsyncEnumerable<Element> QuerySelectorAllAsync(
+        this Document doc,
+        string selector,
+        DocumentIndex? index = null,
+        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    {
+        var results = _cache.GetOrAdd(selector).QuerySelectorAll(doc, index);
+
+        int yielded = 0;
+        foreach (var e in results)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             yield return e;
-            await System.Threading.Tasks.Task.Yield();
+
+            // Hand the thread back now and then; yielding per element costs far more than the match.
+            if ((++yielded & 1023) == 0) await Task.Yield();
         }
     }
 
-    public static Element? QuerySelector(this Element element, string selector)
-    {
-        var sel = new CompiledSelector(selector);
-        // Match within subtree
-        return sel.QuerySelectorAll(new Document { DocumentElement = element }).FirstOrDefault();
-    }
+    /// <summary>Returns the first descendant of <paramref name="element"/> matching <paramref name="selector"/> (never the element itself).</summary>
+    public static Element? QuerySelector(this Element element, string selector) =>
+        _cache.GetOrAdd(selector).QueryFirstDescendant(element);
+
+    /// <summary>Returns all descendants of <paramref name="element"/> matching <paramref name="selector"/> (never the element itself).</summary>
+    public static ImmutableArray<Element> QuerySelectorAll(this Element element, string selector) =>
+        _cache.GetOrAdd(selector).QueryDescendants(element);
 }

@@ -34,3 +34,8 @@ Thumbs.db
 # Misc
 .coverage
 *.coverageresults
+
+# Local tooling and output
+.claude/
+artifacts/
+.tmp-jdwel-fetch/

@@ -1,17 +1,18 @@
-using System;
-using System.Text;
-using System.Buffers;
-using System.IO;
-
 namespace NkkinParser;
 
+/// <summary>Serializes a DOM subtree back to HTML.</summary>
 public static class HtmlSerializer
 {
+    /// <summary>
+    /// Serializes <paramref name="node"/>. With <paramref name="outer"/> the node's own tag is
+    /// included; otherwise only its children are written. Text and attribute values are
+    /// entity-escaped, except text inside script/style-like elements, which is written verbatim.
+    /// </summary>
     public static string Serialize(Node node, bool outer = false)
     {
         Span<char> initialBuffer = stackalloc char[1024];
         var builder = new ValueStringBuilder(initialBuffer);
-        
+
         try
         {
             SerializeIterative(ref builder, node, outer);
@@ -25,7 +26,7 @@ public static class HtmlSerializer
 
     private static void SerializeIterative(ref ValueStringBuilder builder, Node root, bool outer)
     {
-        var stack = new System.Collections.Generic.Stack<(Node Node, bool IsEnd, bool Outer)>();
+        var stack = new Stack<(Node Node, bool IsEnd, bool Outer)>();
         stack.Push((root, false, outer));
 
         while (stack.Count > 0)
@@ -36,7 +37,7 @@ public static class HtmlSerializer
             {
                 if (isEnd)
                 {
-                    if (isOuter && !IsVoidElement(el.TagName))
+                    if (isOuter && !HtmlUtils.IsVoidElement(el.TagName))
                     {
                         builder.Append("</");
                         builder.Append(el.TagName);
@@ -49,34 +50,42 @@ public static class HtmlSerializer
                     {
                         builder.Append('<');
                         builder.Append(el.TagName);
-                        for (int i = 0; i < el.Attributes.Count; i++)
+                        var attributes = el.Attributes;
+                        for (int i = 0; i < attributes.Count; i++)
                         {
-                            var attr = el.Attributes.GetAt(i);
                             builder.Append(' ');
-                            builder.Append(attr.Name);
+                            builder.Append(attributes.GetNameAt(i));
                             builder.Append("=\"");
-                            EncodeAttributeValue(ref builder, attr.Value);
+                            Escape(ref builder, attributes.GetValueSpanAt(i), HtmlUtils.AttributeEscapeChars);
                             builder.Append('\"');
                         }
                         builder.Append('>');
+
+                        // The parser drops one newline right after <pre>, <textarea> and <listing>,
+                        // so content that starts with one needs an extra newline to survive a
+                        // serialize -> reparse round trip.
+                        if (el.Namespace == ElementNamespace.Html &&
+                            el.TagName is "pre" or "textarea" or "listing" &&
+                            el.FirstChild is Text { Data: [ '\n', .. ] })
+                        {
+                            builder.Append('\n');
+                        }
+
+                        if (!HtmlUtils.IsVoidElement(el.TagName))
+                            stack.Push((el, true, true));
                     }
 
-                    // Push End tag if needed
-                    if (isOuter && !IsVoidElement(el.TagName))
-                    {
-                        stack.Push((el, true, true));
-                    }
-
-                    // Push children in reverse order to process them in correct order
+                    // Push children in reverse order so they pop in document order
                     for (var child = el.LastChild; child != null; child = child.PreviousSibling)
-                    {
                         stack.Push((child, false, true));
-                    }
                 }
             }
             else if (node is Text text)
             {
-                builder.Append(text.Data);
+                if (text.Parent is Element parent && HtmlUtils.IsRawTextContainer(parent.TagName))
+                    builder.Append(text.Data);
+                else
+                    Escape(ref builder, text.Data, HtmlUtils.TextEscapeChars);
             }
             else if (node is Comment comment)
             {
@@ -87,9 +96,7 @@ public static class HtmlSerializer
             else if (node is Document doc)
             {
                 for (var child = doc.LastChild; child != null; child = child.PreviousSibling)
-                {
                     stack.Push((child, false, true));
-                }
             }
             else if (node is Doctype doctype)
             {
@@ -100,22 +107,28 @@ public static class HtmlSerializer
         }
     }
 
-    private static void EncodeAttributeValue(ref ValueStringBuilder builder, string value)
+    // Copies `value`, replacing '&', '<', '>' (and '"' for attributes) with entities. Runs of
+    // characters that need no escaping are appended in one go.
+    private static void Escape(ref ValueStringBuilder builder, ReadOnlySpan<char> value, System.Buffers.SearchValues<char> special)
     {
-        if (string.IsNullOrEmpty(value)) return;
-
-        foreach (char c in value)
+        while (!value.IsEmpty)
         {
-            if (c == '\"') builder.Append("&quot;");
-            else if (c == '&') builder.Append("&amp;");
-            else if (c == '<') builder.Append("&lt;");
-            else if (c == '>') builder.Append("&gt;");
-            else builder.Append(c);
-        }
-    }
+            int idx = value.IndexOfAny(special);
+            if (idx < 0)
+            {
+                builder.Append(value);
+                return;
+            }
 
-    private static bool IsVoidElement(string tag)
-    {
-        return tag is "area" or "base" or "br" or "col" or "embed" or "hr" or "img" or "input" or "link" or "meta" or "param" or "source" or "track" or "wbr";
+            builder.Append(value.Slice(0, idx));
+            builder.Append(value[idx] switch
+            {
+                '&' => "&amp;",
+                '<' => "&lt;",
+                '>' => "&gt;",
+                _ => "&quot;",
+            });
+            value = value.Slice(idx + 1);
+        }
     }
 }

@@ -1,0 +1,164 @@
+# Changelog
+
+This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
+
+## 3.1.0
+
+Fragment parsing, and tree construction that matches browsers in many more cases. No breaking changes: code built against 3.0.0 runs unchanged (package validation checks this against the 3.0.0 package).
+
+### Added
+
+- **`HtmlParser.ParseFragment(html, contextTagName = "body")`**: the standard fragment parsing algorithm (what `innerHTML` uses). The context decides how the markup is read: `"tr"` accepts bare `<td>` cells, `"tbody"` bare rows, `"select"` options, `"textarea"`/`"script"`/`"style"`/`"title"` keep everything as text, `"svg"`/`"math"` parse foreign elements. It returns detached nodes ready to insert with `AppendChild`.
+- **`Element.InnerHtml` setter**: replaces the element's children with the markup parsed in that element's context, so `row.InnerHtml = "<td>1</td><td>2</td>"` and `svgGroup.InnerHtml = "<circle r='1'/>"` work as in a browser.
+- The opt-in html5lib run now also checks the `#document-fragment` cases (`FragmentParsing_Conformance`, 115 of 125, floor via `HTML5LIB_FRAGMENT_MIN`).
+
+### Fixed
+
+- **`</template>`** now closes everything opened inside the template. Before, `<template><div><span></template><b>` left the `<div>` and `<span>` open, so the rest of the page was parsed inside the template and disappeared from document queries.
+- **Table parts inside `<template>`** follow the template insertion modes: the first tag decides whether the content is a table, a table body, a row or a column group, so `<template><tr></tr><td>` gets its implied row, stray `<tbody>`/`<caption>` tags are ignored where browsers ignore them, and content written between table parts stays inside the template instead of being moved to the body.
+- **Column groups**: `<table><colgroup><col><colgroup><col><col>` produced empty column groups and moved the columns around; a `<col>` after a section, row or cell now starts a new column group, and text inside `<colgroup>` is foster-parented in front of the table.
+- **Nested forms**: a `<form>` inside an open form is ignored, as in browsers, so its inputs keep belonging to the outer form; `</form>` closes the form without closing the elements opened inside it.
+- **Nested selects**: a `<select>` inside a `<select>` closes the first one instead of nesting, and `<input>`, `<keygen>` and `<textarea>` close an open select.
+- **Formatting end tags out of scope** (such as `</font>` with a `<table>` in between) are ignored instead of rearranging the table, and an `<a>` start tag drops an earlier `<a>` that it cannot close.
+- **Legacy void elements**: `<basefont>`, `<bgsound>`, `<frame>` and `<keygen>` no longer take children (they also serialize without an end tag), and `<image>` becomes `<img>` outside SVG.
+- **A second `<head>` start tag** is ignored; it used to copy its attributes onto the real head.
+- Together these lift html5lib tree-construction conformance from 846 to 896 of 957 cases (88.4% → 93.6%). Parsing speed and allocations are unchanged.
+
+### Known limits
+
+- The standard itself builds some trees that no serializer can round-trip: an `<a>` or `<nobr>` nested in another of the same name across an open `<table>`. Long fuzz runs (`FUZZ_ITER=20000`) find such inputs; browsers produce the same trees.
+
+## 3.0.0
+
+Adds .NET 11 and changes the query result type, which is why this is a major version.
+
+### Breaking changes
+
+- **`QuerySelectorAll` returns `ImmutableArray<Element>`** (was `List<Element>`), for documents and elements, and `DocumentIndex.GetByClass`/`GetByTag` return `ImmutableArray<Element>` too. Use `.Length` instead of `.Count`, and `ToList()` or `ImmutableArray` methods instead of `List` methods such as `ConvertAll` or `Add`. Results can no longer be modified, which is what keeps index lookups isolated from callers.
+
+### Added
+
+- **`net11.0` target** next to `net10.0`, with the same API and behaviour on both. The package stays trim- and Native-AOT-compatible.
+- `QuerySelectorAllAsync(selector, index, cancellationToken)`: an `IAsyncEnumerable<Element>` view of a query that yields the thread every 1,024 results.
+
+### Fixed
+
+- **The package required preview features.** `EnablePreviewFeatures` stamped `[RequiresPreviewFeatures]` on the assembly, so every project that referenced NkkinParser failed to compile with CA2252. It is removed (C# 15 on .NET 11 is not a preview), together with settings that had no effect in a library (`TieredCompilation*`, `JsonSerializerIsReflectionEnabledByDefault`, and `EnableHardwareIntrinsics`, which is not an MSBuild property).
+- **Indexed queries threw for absent keys.** With a `DocumentIndex`, a query for an id, class or tag that is not in the document (`QuerySelectorAll(".missing", index)`) threw `InvalidOperationException` or `NullReferenceException`, and so did `GetByClass`/`GetByTag` for unknown names. They now return empty arrays.
+- **Tables after foster-parented content.** `<table><p><table>` nested the second table inside the first, and `<table><div><td>` put the cell inside the `<div>`. The parser now tracks the spec's "in table" insertion mode through foster-parented elements, so the second `<table>` closes the first and cells go into the table.
+- **Caption closing.** A `<td>`, `<tr>`, `<tbody>` or other table-structure start tag inside `<caption>` now closes the caption, as in browsers.
+- **MathML/SVG elements named `td`, `th` or `caption`** no longer clear the enclosing cell's list of active formatting elements when they close, which used to let a later `</b>` or `</a>` rearrange the whole table.
+- Together these lift html5lib tree-construction conformance from 836 to 846 of 957 cases (87.4% → 88.4%). Fuzzing seeds 7, 12345 and 2026, which used to find inputs that never reached a serialize → reparse fixed point, are now clean.
+
+### Changed
+
+- Query results and index lists are built with `DrainToImmutable()`, which avoids a copy when the builder is exactly full.
+- The test project runs on both `net10.0` and `net11.0`, and CI installs both SDKs and packs the library.
+
+### Known limits
+
+- One fuzz input class remains (seed 2 at 20,000 iterations): the adoption agency algorithm can legitimately place an `<a>` directly inside `<table>`. No HTML serializer can write such a tree in a form that re-parses to the same tree, and browsers have the same limitation.
+
+## 2.1.1
+
+A patch release focused on correctness fixes.
+
+### Fixed
+
+- **Selector validation:** malformed selector lists and dangling combinators no longer match a valid prefix; commas inside quoted attribute values stay part of the value.
+- **Index isolation:** queries ignore an index belonging to another document, and changing lists returned by index lookups no longer changes its internal candidates.
+- **Form-state selectors:** pseudo-classes respect input-type applicability, disabled controls and inherited `contenteditable` state.
+- **Encoding detection:** charset sniffing reads actual `<meta>` attributes, handles quoted `>` characters and attribute order, and ignores `<metadata>` and `data-charset` lookalikes.
+- **Foreign content:** SVG/MathML markup is no longer consumed as HTML raw text; HTML integration points still use HTML raw-text rules.
+- **DOM editing:** moving a root element to another document or element refreshes the source document's `DocumentElement`.
+- **Plain text:** `ToPlainText()` respects preformatted and skipped-element semantics when called directly on those elements.
+
+## 2.1.0
+
+A feature and fix release. Nothing in the tree shape changed; the behaviour changes are listed under *Changed*.
+
+### Added
+
+- **Selectors Level 4:** `:is()`, `:where()` (and the old `:matches()` alias), relational `:has()` with relative selectors (`:has(> img)`, `:has(+ p)`, `:has(~ ul)`, `:has(p a)`), `:nth-child(An+B of S)` / `:nth-last-child(An+B of S)`, and `:scope` (the element in `Element.QuerySelector[All]`, `Matches` and `Closest`; the root element for document queries).
+- **Form-state and link pseudo-classes**, read from the markup: `:checked`, `:disabled`, `:enabled` (including disabled fieldsets, their first legend, and disabled optgroups), `:required`, `:optional`, `:read-only`, `:read-write` (including `contenteditable`), `:placeholder-shown`, `:link`, `:any-link`.
+- **`:contains("text")`**, a jQuery-style extension: case-sensitive substring match on `TextContent`.
+- **CSS escapes** in type, id and class selectors (`.md\:flex`, `.w-1\/2`, `#\31 23`), and quoted or escaped `)` inside pseudo-class arguments.
+- **DOM navigation:** `Node.ParentElement`, `NextElementSibling`, `PreviousElementSibling`, `OwnerDocument`, `ChildNodes`, `HasChildNodes`, `Contains`; `Element.Children`, `ChildElementCount`, `FirstElementChild`, `LastElementChild`, `Descendants()`, `Ancestors()`, `Matches(selector)`, `Closest(selector)`; `Document.Head`, `Body`, `Title`.
+- **DOM editing:** `AppendChild`, `InsertBefore`, `RemoveChild`, `RemoveAllChildren`, `Remove`, `ReplaceWith`, `CloneNode(deep)` (iterative), `Document.CreateElement`/`CreateTextNode`/`CreateComment`, `Element.SetTextContent`. Invalid trees (a node inside itself, children under text) throw. `Document.DocumentElement` stays in sync.
+- **Attributes:** `Element.Id` and `ClassName` (get/set), `ClassList`, `HasClass`, `AddClass`, `RemoveClass`, `GetAttribute` (null when absent), `HasAttribute`, `SetAttribute`, `RemoveAttribute`; `AttributeCollection.Set`, `Remove`, `TryGetValue` and a `[name]` indexer. Values are edited in place when they fit, and the shared value buffer is compacted after many edits.
+- **URLs:** `Document.BaseUri` (set by `HtmlLoader` to the final URL after redirects), `Document.ResolveUrl(string)` and `Element.ResolveUrl(attributeName = "href")`, honouring `<base href>`.
+- **Readable text:** `ToPlainText()` on any node: blocks on their own lines, blank lines after paragraphs and headings, `br` as a line break, tab-separated table cells, verbatim `pre`, and no `script`/`style`/`template`/`noscript`/head content.
+- **Parsing helpers:** `HtmlParser.Parse(string)`, `HtmlParser.Parse(bytes, transportEncoding)` and the matching constructor; `EncodingDetector.GetEncoding(label)` and `EncodingDetector.Detect(bytes, transportEncoding)`.
+- **Pull parser:** `GetAttributes()`, `TryGetAttribute()`, `GetDecodedText()`, `IsRawText` and `IsSelfClosing`.
+- **Package icon** and repository logo (`assets/`).
+
+### Fixed
+
+- **`HtmlLoader` ignored the HTTP `Content-Type` charset**, so pages that declare their encoding only in the header (common for windows-1256 Arabic and windows-1251 Cyrillic sites) decoded as UTF-8 mojibake. The header now outranks `<meta charset>`, and a BOM still outranks both, as in browsers.
+- **Duplicate results from indexed queries:** an element whose `class` repeated a token (`class="x x"`, or `"x X"`) was returned twice by `QuerySelectorAll(".x", index)`.
+- **Serialize → reparse lost a newline** at the start of `pre`, `textarea` and `listing` content (the parser drops one leading newline, so the serializer now writes one back).
+- **`<meta charset="utf-16">`** selected UTF-16 for an ASCII-compatible byte stream; per WHATWG it now means UTF-8. `x-user-defined` resolves to windows-1252.
+- **Self-closing flag:** `<svg><path d=M0/>` self-closed the path, but the `/` belongs to the unquoted value (`d="M0/"`), as in browsers.
+- **Pull parser:** doctypes were reported as `NodeType.None`, and `CurrentName` held a fragment of the text for text and comment tokens.
+
+### Changed
+
+- **Much cheaper small parses.** `ArenaAllocator` no longer allocates and zeroes a 64 KB native slab, or a 4,096-slot node-tracking array, on every construction; native slabs are created on first `Allocate<T>()` and nodes are tracked only when pooling is enabled. A tiny document went from about 37.8 KB to 5.7 KB of allocation and from about 6.8 µs to 2.3 µs per parse, and large documents parse about 5–10% faster (Stopwatch measurements on the build machine, not BenchmarkDotNet; re-run the benchmarks before quoting them).
+- `HtmlSerializer` writes an extra newline after `<pre>`, `<textarea>` and `<listing>` when the content starts with one (see *Fixed*).
+- `NkkinPullParser.CurrentName` is empty for text and comments and holds the doctype name for doctypes; `CurrentType` is `NodeType.Doctype` for doctypes.
+- `ArenaAllocator.Allocate<T>()` throws `ObjectDisposedException` after `Dispose()`, and the constructor rejects a non-positive slab size.
+
+### Verification at release
+
+- 323 unit and regression tests (215 before), all passing.
+- html5lib tree construction unchanged at 86.8% (831 of 957).
+- Known issue, present before this release: with `FUZZ_SEED=7 FUZZ_ITER=20000`, two fuzz inputs (deep table/`select`/formatting mixes) do not reach a serialize→reparse fixed point. The default fuzz run passes.
+
+## 2.0.0
+
+A correctness and conformance release. It fixes several hangs, a crash and data-loss bugs, and makes the parser build the same tree a browser would. Because the **shape of the tree and the handling of whitespace changed**, code that navigated the old tree by position may need small updates (see *Breaking changes*).
+
+### Breaking changes
+
+- **Implied `<html>`, `<head>` and `<body>`.** `<p>x</p>` now parses to `html > head + body > p` (an empty `head` and a `body` always exist, even for empty input). Code that used `DocumentElement.FirstChild` to reach the first content element should use `QuerySelector("body")`.
+- **Whitespace in text.** One collapsed space is kept next to inline elements (`Hello <b>world</b>` reads `Hello world`, it used to read `Helloworld`) and trimmed at block boundaries. Text inside `pre`, `listing` and `textarea` is now verbatim.
+- **Table structure.** `<table><td>` yields `table > tbody > tr > td`; stray `tbody`/`tr`/`td` outside a table are ignored instead of being placed in the document.
+- **`<template>` content is inert.** Document-level queries, `DocumentIndex` and an ancestor's `TextContent` skip it. Query the template element itself to reach the content.
+- **Comment and doctype nodes** hold only their data or name (`Comment.Data`, `Doctype.Name`), not the `<!--` / `<!DOCTYPE` delimiters.
+- **Encodings.** `iso-8859-1`, `latin1` and `ascii` labels decode as windows-1252, per the WHATWG spec.
+- **Selectors.** A pseudo-class that is not implemented now matches nothing (it used to match everything). `Element.QuerySelector[All]` matches descendants only, never the element itself.
+- **Truncated input.** A tag still open at the end of the input is dropped rather than becoming an element.
+- **Entity decoder API.** `HtmlEntityDecoder.DecodeIntoSpan`'s destination parameter is now named `destination` and must be at least as long as the input; `DecodeIntoPooled` now decodes an attribute value and returns a string (it never returned a pooled buffer).
+
+### Added
+
+- **Inline SVG and MathML** (foreign content): `Element.Namespace` (`ElementNamespace`), camelCase tag and attribute names (`viewBox`, `foreignObject`), self-closing `<path/>`, breakout tags, integration points, CDATA.
+- **`<template>` support** and `Element.IsTemplate`.
+- **The full WHATWG entity table** (2,231 names), legacy names without a semicolon, the attribute-value ambiguity rule, astral and invalid numeric references (`HtmlEntityTable` is internal; `HtmlEntityDecoder.Decode(span, inAttribute)` is public).
+- **Selectors:** `:only-child`, `:only-of-type`, `:empty`, `:root`, `:not(a, b)` lists, and case-insensitive `[attr=val i]`.
+- **Tree construction:** the WHATWG adoption agency algorithm (inner loop, bookmark, eight rounds), scope markers for `td`/`th`/`caption`/`object`/`marquee`/`applet`/`template`, scope-aware end tags, implied `tbody`/`tr`/`colgroup`, cell and row auto-closing, nested tables, `option`/`optgroup`/`hr` inside `select`, ruby end tags, implied end tags for `li`/`dt`/`dd`/headings, script "double escape" states, `--!>` comments, `iframe`/`noembed`/`noframes`/`xmp` as raw text, `noscript` in the head.
+- **Async parsing** honours cancellation, detects the encoding, and yields the thread every 1024 nodes.
+- **Tooling:** seeded fuzz tests (`FUZZ_SEED`, `FUZZ_ITER`), an opt-in html5lib conformance run (`HTML5LIB_DIR`), `tools/CorpusCheck` for comparing real pages with AngleSharp, a CI workflow, and XML documentation for the whole public API.
+
+### Fixed
+
+- **Hangs:** text before `&` (for example `<p>a &amp; b</p>`) sent the tokenizer into an infinite loop; a document with more than 4,096 distinct tag or attribute names made `StringInterner` spin forever (a denial-of-service path on untrusted HTML).
+- **Crash:** `TextContent` was recursive, so 100,000-deep nesting overflowed the stack. All tree walks are iterative now.
+- **Data corruption:** attribute values larger than about 1 KB zeroed earlier values, because the backing array was returned to the pool while slices still pointed into it.
+- **Data loss:** a stray `<` (`a < b`) swallowed the rest of the document; `</body>` and `</html>` dropped trailing content; a repeated `<html>` wiped its own attributes; a quote inside an attribute name swallowed the following markup; stray table tags leaked content after `</html>`.
+- **Wrong trees:** `<DIV>…</div>` never closed, `<BR>` was not void, nested `<ul><li>` lists collapsed, `<p><h1>` nested the heading inside the paragraph, `<path/><path/>` nested the second path in the first.
+- **Wrong output:** the serializer did not escape text, emitted comments twice and mangled doctypes.
+- **Selector bugs:** `Element.QuerySelectorAll` matched the element itself, `QuerySelector` built the full list first, and `DocumentIndex` and matching disagreed on case. The comma-separated selector list `a, b` was not parsed as a list, which had made an earlier benchmark look 2,000,000× faster than it was.
+- **Encoding:** windows-1252 was not decodable.
+
+### Performance
+
+- Parsing is about 2.7× faster than AngleSharp 1.8.2 and 3.3× faster than HtmlAgilityPack 1.13.0 on the benchmark suite, with about half of AngleSharp's allocations. Compared with 1.0.0 the parse allocation dropped from about 70 MB to about 21 MB, mainly from the attribute-storage rewrite.
+- Selector queries with a `DocumentIndex` allocate about 51 KB for a 6,002-match query (the result list is pre-sized from the index and the document walk uses no stack), down from about 260 KB.
+- The selector cache is bounded (512 entries) with lock-free hits and second-chance eviction; it used to be a racy FIFO that could exceed its bound.
+
+### Verification at release
+
+- 215 unit and regression tests.
+- 86.8% (831 of 957) of the applicable html5lib tree-construction cases; CI enforces a floor of 85%.
+- 28 real pages compared with AngleSharp: identical body text, identical results for 840 selector checks, stable serialize→reparse.

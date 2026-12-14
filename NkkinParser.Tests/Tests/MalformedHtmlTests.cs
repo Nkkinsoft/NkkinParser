@@ -1,5 +1,4 @@
-﻿using System.Xml.Linq;
-using Xunit;
+﻿using Xunit;
 
 namespace NkkinParser.Tests;
 
@@ -13,7 +12,7 @@ public class MalformedHtmlTests
         var doc = parser.Parse();
 
         Assert.NotNull(doc.DocumentElement);
-        var p = doc.DocumentElement.FirstChild?.FirstChild as Element;
+        var p = doc.QuerySelector("body")?.FirstChild as Element;
         Assert.Equal("p", p?.TagName.ToString());
     }
 
@@ -24,7 +23,7 @@ public class MalformedHtmlTests
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
 
-        var p = doc.DocumentElement!.FirstChild as Element;
+        var p = doc.QuerySelector("body")!.FirstChild as Element;
         Assert.Equal("p", p!.TagName.ToString());
     }
 
@@ -35,7 +34,7 @@ public class MalformedHtmlTests
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
 
-        var ul = doc.DocumentElement!.FirstChild as Element;
+        var ul = doc.QuerySelector("body")!.FirstChild as Element;
         Assert.Equal("ul", ul!.TagName.ToString());
         Assert.Equal(3, CountChildren(ul));
     }

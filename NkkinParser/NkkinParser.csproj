@@ -1,47 +1,51 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFrameworks>net10.0;net11.0</TargetFrameworks>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <IsTrimmable>true</IsTrimmable>
+    <NeutralLanguage>en-US</NeutralLanguage>
+    <!-- Do not set EnablePreviewFeatures here: it stamps [RequiresPreviewFeatures] on the whole
+         assembly, and every consumer then fails to compile with CA2252. C# 15 on .NET 11 is not a
+         preview, and the source has no preview-only constructs. Runtime switches such as
+         TieredCompilation belong to applications (runtimeconfig.json), not to a library. -->
   </PropertyGroup>
 
   <PropertyGroup>
     <!-- Package metadata -->
     <PackageId>NkkinParser</PackageId>
-    <Version>1.0.0</Version>
+    <Version>3.1.0</Version>
+    <PackageReleaseNotes>3.1.0: adds fragment parsing (HtmlParser.ParseFragment and an Element.InnerHtml setter, as innerHTML in browsers); fixes &lt;/template&gt; leaving inner elements open, table parts inside templates, column groups, nested forms and selects, formatting end tags across tables, and legacy void elements (html5lib 93.6%, fragments 92%). No breaking changes from 3.0.0. 3.0.0: adds net11.0 next to net10.0; QuerySelectorAll returns ImmutableArray&lt;Element&gt; (breaking: use .Length). See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <Authors>Nkkinsoft</Authors>
     <Owners>Nkkinsoft</Owners>
-    <Description>Ultra-high-performance, near-zero-allocation HTML5-compliant tolerant parser for .NET 10. SIMD-accelerated and arena-backed, NkkinParser delivers industry-leading throughput and dramatically lower heap allocations compared to other .NET HTML parsers (e.g., AngleSharp, HtmlAgilityPack). Includes compiled selectors, streaming parsing, and BenchmarkDotNet benchmarks.</Description>
-    <PackageTags>html;parser;html5;dom;css;selector;simd;performance;zero-allocation;scraping</PackageTags>
+    <Description>Fast, low-allocation HTML5 parser and CSS selector engine for .NET 10/11 that builds a browser-like DOM from real-world markup: WHATWG tree construction with the adoption agency algorithm, tables, templates, inline SVG/MathML, the full entity table and encoding detection, plus fragment parsing (innerHTML). Compiled and cached selectors with an optional document index, a DOM-free pull parser, async streaming, HtmlLoader for URLs, optional node pooling, and zero third-party dependencies. Trim-safe and AOT-compatible.</Description>
+    <PackageTags>html;html5;dom-manipulation;html-parser;parser;dom;whatwg;css-selector;selectors;query-selector;web-scraping;scraping;svg;mathml;streaming;low-allocation;performance;span;dotnet10;dotnet11;aot;trimmable;innerhtml;fragment</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageProjectUrl>https://github.com/Nkkinsoft/NkkinParser</PackageProjectUrl>
-    <PackageIcon Condition="Exists('logo.png')">logo.png</PackageIcon>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageIcon>icon.png</PackageIcon>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
     <RepositoryUrl>https://github.com/Nkkinsoft/NkkinParser</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PublishRepositoryUrl>true</PublishRepositoryUrl>
 
-    <!-- Packaging and symbols -->
-    <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
+    <!-- Symbols / SourceLink (built into the .NET SDK, no package reference needed).
+         Packing is explicit (`dotnet pack -c Release`) rather than on every build. -->
     <IncludeSymbols>true</IncludeSymbols>
     <SymbolPackageFormat>snupkg</SymbolPackageFormat>
-    <IncludeSource>true</IncludeSource>
-    <IncludeSymbolsForSingleFile>true</IncludeSymbolsForSingleFile>
-
-    <!-- SourceLink / debugging -->
-    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
     <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true' or '$(TF_BUILD)' == 'true'">true</ContinuousIntegrationBuild>
     <Deterministic>true</Deterministic>
+    <EnablePackageValidation>true</EnablePackageValidation>
+    <!-- Compare the public API with the published 3.0.0 package: 3.1.0 must only add to it. -->
+    <PackageValidationBaselineVersion>3.0.0</PackageValidationBaselineVersion>
 
-    <!-- Documentation -->
+    <!-- XML docs for the public API (CS1591 is no longer suppressed). -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <DocumentationFile>bin\$(Configuration)\$(TargetFramework)\$(AssemblyName).xml</DocumentationFile>
-
-    <!-- Other packaging tweaks -->
-    <AllowedOutputExtensionsInPackageBuildOutputFolder>$(AllowedOutputExtensionsInPackageBuildOutputFolder);.snupkg</AllowedOutputExtensionsInPackageBuildOutputFolder>
-    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
-    <PublishLicenseFile>false</PublishLicenseFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -49,16 +53,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Include README and assets at package root (only if present) -->
-    <None Include="..\README.md" Pack="true" PackagePath="\" Condition="Exists('..\\README.md')" />
-    <None Include="..\nkkinsoft.png" Pack="true" PackagePath="\" Condition="Exists('..\\nkkinsoft.webP')" />
-    <!-- Project-local README and icon -->
-    <None Include="README.md" Pack="true" PackagePath="\" Condition="Exists('README.md')" />
-    <None Include="nkkinsoft.png" Pack="true" PackagePath="\" Condition="Exists('nkkinsoft.png')" />
+    <None Include="..\assets\icon.png" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- SourceLink support -->
-    <PackageReference Include="Microsoft.SourceLink.GitHub" Version="8.0.0" PrivateAssets="All" />
+    <!-- One README at the package root; prefer the project-local one, else the repository's. -->
+    <None Include="README.md" Pack="true" PackagePath="\" Condition="Exists('README.md')" />
+    <None Include="..\README.md" Pack="true" PackagePath="\" Condition="!Exists('README.md') and Exists('..\README.md')" />
   </ItemGroup>
 </Project>

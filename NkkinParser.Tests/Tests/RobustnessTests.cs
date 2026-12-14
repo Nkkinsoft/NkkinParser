@@ -1,5 +1,4 @@
 using Xunit;
-using NkkinParser;
 
 namespace NkkinParser.Tests;
 
@@ -11,15 +10,15 @@ public class RobustnessTests
         var html = "<p>P1<div>Div</div><p>P2";
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
-        
+
         // Expected structure:
         // html -> body -> p -> P1
         //             -> div -> Div
         //             -> p -> P2
-        
-        var body = doc.DocumentElement;
-        Assert.Equal("html", body?.TagName);
-        
+
+        var body = doc.QuerySelector("body");
+        Assert.Equal("body", body?.TagName);
+
         var children = body!.Children().ToList();
         Assert.Equal(3, children.Count);
         Assert.Equal("p", children[0].TagName);
@@ -33,10 +32,10 @@ public class RobustnessTests
         var html = "<ul><li>Item 1<li>Item 2</ul>";
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
-        
-        var ul = doc.DocumentElement?.FirstChild as Element;
+
+        var ul = doc.QuerySelector("body")?.FirstChild as Element;
         Assert.Equal("ul", ul?.TagName);
-        
+
         var items = ul!.Children().ToList();
         Assert.Equal(2, items.Count);
         Assert.Equal("li", items[0].TagName);
@@ -50,13 +49,13 @@ public class RobustnessTests
         var html = "<table>Misplaced<tr><td>Cell</td></tr></table>";
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
-        
+
         // "Misplaced" should be moved before the table
-        var body = doc.DocumentElement;
+        var body = doc.QuerySelector("body");
         var first = body?.FirstChild;
         Assert.True(first is Text, "First child should be the foster-parented text");
         Assert.Equal("Misplaced", first!.TextContent.Trim());
-        
+
         var table = first.NextSibling as Element;
         Assert.Equal("table", table?.TagName);
     }
@@ -67,8 +66,8 @@ public class RobustnessTests
         var html = "<body class='a'><body id='b' class='c'>";
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
-        
-        var body = doc.DocumentElement; // For now our parser uses html as root and puts body inside if missing, or just uses the first one.
+
+        var body = doc.QuerySelector("body"); // For now our parser uses html as root and puts body inside if missing, or just uses the first one.
         // Wait, our parser currently allocate "html" if first tag is not html.
         // Let's check where the body is.
         var bodyElement = body?.TagName == "body" ? body : body?.FirstChild as Element;
@@ -84,11 +83,11 @@ public class RobustnessTests
         var html = "<b><i>text</b></i>";
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
-        
+
         // Adoption agency should handle this
         // Expected: <b><i>text</i></b><i></i> (simplified version)
         // Or at least not crash and produce <b><i>text</i></b>
-        var b = doc.DocumentElement?.FirstChild as Element;
+        var b = doc.QuerySelector("body")?.FirstChild as Element;
         Assert.Equal("b", b?.TagName);
         var i = b?.FirstChild as Element;
         Assert.Equal("i", i?.TagName);

@@ -18,9 +18,16 @@ public class TokenizerTests
             tokens.Add((token.Kind, token.Value.ToString()));
         }
 
+        // <html> <head> <title> RawText("Test") </title> </head> <body> <p> Text("Hello") </p> </body> </html>
         Assert.Equal(12, tokens.Count);
         Assert.Equal(HtmlTokenKind.TagStart, tokens[0].Kind);
         Assert.Contains("html", tokens[0].Value);
+
+        // <title>'s content is surfaced as its own RawText token right after its TagStart token,
+        // not silently discarded.
+        Assert.Equal(HtmlTokenKind.RawText, tokens[3].Kind);
+        Assert.Equal("Test", tokens[3].Value);
+
         Assert.Equal(HtmlTokenKind.Text, tokens[8].Kind);
         Assert.Equal("Hello", tokens[8].Value.Trim());
     }

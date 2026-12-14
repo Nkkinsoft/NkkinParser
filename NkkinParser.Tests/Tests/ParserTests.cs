@@ -1,6 +1,4 @@
-﻿using System.Xml.Linq;
-using Xunit;
-using static System.Net.Mime.MediaTypeNames;
+﻿using Xunit;
 
 namespace NkkinParser.Tests;
 
@@ -16,7 +14,7 @@ public class ParserTests
         Assert.NotNull(doc.DocumentElement);
         Assert.Equal("html", doc.DocumentElement.TagName.ToString());
 
-        var body = doc.DocumentElement.FirstChild as Element;
+        var body = doc.QuerySelector("body");
         Assert.Equal("body", body!.TagName.ToString());
 
         var h1 = body.FirstChild as Element;
@@ -35,7 +33,7 @@ public class ParserTests
         using var parser = new HtmlParser(html);
         var doc = parser.Parse();
 
-        var img = doc.DocumentElement!.FirstChild as Element;
+        var img = doc.QuerySelector("body")!.FirstChild as Element;
         Assert.Equal("img", img!.TagName.ToString());
 
         var br = img.NextSibling as Element;

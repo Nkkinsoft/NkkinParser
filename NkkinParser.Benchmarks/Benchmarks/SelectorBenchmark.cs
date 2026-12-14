@@ -1,21 +1,28 @@
-﻿using AngleSharp.Html.Parser;
-using AngleSharp.Dom;
 using BenchmarkDotNet.Attributes;
-using BenchmarkDotNet.Engines;
-using System.IO;
-using System.Linq;
-using System.Net.Http;
+using HtmlAgilityPack;
 
 namespace NkkinParser.Benchmarks.Benchmarks;
 
+// Selection-only comparison across all three parsers. Each parser's document is built once in
+// [GlobalSetup] and excluded from the timed benchmarks, so every [Benchmark] method measures
+// query/selection cost alone against an equivalent already-parsed document - previously
+// HtmlAgilityPack lived in a separate benchmark class that included its LoadHtml() (a full
+// parse) inside the timed method, which unfairly penalized it relative to AngleSharp/NkkinParser.
 [MemoryDiagnoser]
 public class SelectorBenchmark
 {
+    // "a[href], div, span.class-name, #search" expressed for each engine's query language.
+    private const string CssQuery = "a[href], div, span.class-name, #search";
+    private const string XPathQuery = "//a[@href]|//div|//span[@class='class-name']|//*[@id='search']";
+
     private NkkinParser.Document _nkkinDoc = null!;
     private NkkinParser.HtmlParser _nkkinParser = null!;
-    private AngleSharp.Dom.IDocument _angleSharpDoc = null!;
     private NkkinParser.Indexing.DocumentIndex? _index;
     private NkkinParser.ArenaAllocator? _arena;
+
+    private AngleSharp.Dom.IDocument _angleSharpDoc = null!;
+
+    private HtmlDocument _hapDoc = null!;
 
     [GlobalSetup]
     public void Setup()
@@ -32,6 +39,10 @@ public class SelectorBenchmark
         // AngleSharp
         var angleSharpParser = new AngleSharp.Html.Parser.HtmlParser();
         _angleSharpDoc = angleSharpParser.ParseDocument(htmlContent);
+
+        // HtmlAgilityPack
+        _hapDoc = new HtmlDocument();
+        _hapDoc.LoadHtml(htmlContent);
     }
 
     private static string GenerateSampleHtml(int elements)
@@ -62,14 +73,24 @@ public class SelectorBenchmark
     [Benchmark(Baseline = true)]
     public void AngleSharp_QuerySelectorAll()
     {
-        var results = _angleSharpDoc.QuerySelectorAll("a[href], div, span.class-name, #search");
+        var results = _angleSharpDoc.QuerySelectorAll(CssQuery);
         foreach (var _ in results) { }
     }
 
     [Benchmark]
     public void NkkinParser_QuerySelectorAll()
     {
-        var results = _nkkinDoc.QuerySelectorAll("a[href], div, span.class-name, #search", _index);
+        var results = _nkkinDoc.QuerySelectorAll(CssQuery, _index);
         foreach (var _ in results) { }
+    }
+
+    [Benchmark]
+    public void HtmlAgilityPack_Select()
+    {
+        var nodes = _hapDoc.DocumentNode.SelectNodes(XPathQuery);
+        if (nodes != null)
+        {
+            foreach (var _ in nodes) { }
+        }
     }
 }

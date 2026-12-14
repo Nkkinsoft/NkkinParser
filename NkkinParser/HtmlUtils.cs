@@ -1,9 +1,14 @@
-using System;
+using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 
 namespace NkkinParser;
 
 internal static class HtmlUtils
 {
+    private static readonly char[] HtmlWhitespace = { ' ', '\t', '\n', '\r', '\f' };
+
     public static ReadOnlySpan<char> ExtractTagName(ReadOnlySpan<char> tag)
     {
         int i = 0;
@@ -11,5 +16,160 @@ internal static class HtmlUtils
         int start = i;
         while (i < tag.Length && !char.IsWhiteSpace(tag[i]) && tag[i] != '>' && tag[i] != '/') i++;
         return tag.Slice(start, i - start);
+    }
+
+    // HTML "space characters" per the spec (space, tab, LF, FF, CR).
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsHtmlSpace(char c) => c is ' ' or '\t' or '\n' or '\r' or '\f';
+
+    // HTML "space characters" per the spec (space, tab, LF, FF, CR) - used to split
+    // the class attribute. String.Split(' ') alone misses tab/CR/LF-separated classes.
+    public static string[] SplitClassList(string value) =>
+        value.Split(HtmlWhitespace, StringSplitOptions.RemoveEmptyEntries);
+
+    /// <summary>True if the whitespace-separated <paramref name="classList"/> contains <paramref name="cls"/> (allocation-free).</summary>
+    public static bool ClassListContains(ReadOnlySpan<char> classList, ReadOnlySpan<char> cls, StringComparison comparison)
+    {
+        if (cls.IsEmpty) return false;
+
+        int i = 0;
+        while (i < classList.Length)
+        {
+            while (i < classList.Length && IsHtmlSpace(classList[i])) i++;
+            int start = i;
+            while (i < classList.Length && !IsHtmlSpace(classList[i])) i++;
+            if (i > start && classList.Slice(start, i - start).Equals(cls, comparison)) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// True if a start-tag token ends with the self-closing flag. A "/" right before ">" only counts when
+    /// it is not the end of an unquoted attribute value: per the tokenizer rules <c>&lt;a href=x/&gt;</c>
+    /// has the value <c>x/</c> and is not self-closing, while <c>&lt;br/&gt;</c> and <c>&lt;a b="x"/&gt;</c> are.
+    /// </summary>
+    public static bool IsSelfClosingStartTag(ReadOnlySpan<char> tag)
+    {
+        if (tag.Length < 3 || !tag.EndsWith("/>", StringComparison.Ordinal)) return false;
+
+        int i = 1;
+        while (i < tag.Length && !IsHtmlSpace(tag[i]) && tag[i] != '>' && tag[i] != '/') i++; // tag name
+        while (i < tag.Length)
+        {
+            char c = tag[i];
+            if (IsHtmlSpace(c)) { i++; continue; }
+            if (c == '>') return false;
+            if (c == '/') { if (i + 1 < tag.Length && tag[i + 1] == '>') return true; i++; continue; }
+
+            // Attribute name (a leading '=' belongs to it).
+            i++;
+            while (i < tag.Length && !IsHtmlSpace(tag[i]) && tag[i] is not ('=' or '>' or '/')) i++;
+            while (i < tag.Length && IsHtmlSpace(tag[i])) i++;
+            if (i >= tag.Length || tag[i] != '=') continue;
+
+            i++;
+            while (i < tag.Length && IsHtmlSpace(tag[i])) i++;
+            if (i >= tag.Length) return false;
+            if (tag[i] is '"' or '\'')
+            {
+                int close = tag.Slice(i + 1).IndexOf(tag[i]);
+                if (close < 0) return false;
+                i += close + 2;
+            }
+            else
+            {
+                // Unquoted value: runs to whitespace or '>', swallowing any '/'.
+                while (i < tag.Length && !IsHtmlSpace(tag[i]) && tag[i] != '>') i++;
+            }
+        }
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsVoidElement(string tag) =>
+        tag is "area" or "base" or "basefont" or "bgsound" or "br" or "col" or "embed" or "frame" or "hr" or "img" or "input"
+            or "keygen" or "link" or "meta" or "param" or "source" or "track" or "wbr";
+
+    // Elements whose text children are serialized verbatim, never entity-escaped.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsRawTextContainer(string tag) =>
+        tag is "script" or "style" or "xmp" or "iframe" or "noembed" or "noframes" or "plaintext" or "noscript";
+
+    public static readonly SearchValues<char> TextEscapeChars = SearchValues.Create("&<>");
+    public static readonly SearchValues<char> AttributeEscapeChars = SearchValues.Create("&<>\"");
+
+    /// <summary>
+    /// Fast SIMD-accelerated check for HTML special characters that need escaping.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe bool NeedsHtmlEscape(ReadOnlySpan<char> input)
+    {
+        if (Vector128.IsHardwareAccelerated && input.Length >= 16)
+        {
+            var amp = Vector128.Create((ushort)'&');
+            var lt = Vector128.Create((ushort)'<');
+            var gt = Vector128.Create((ushort)'>');
+
+            int i = 0;
+            fixed (char* ptr = input)
+            {
+                for (; i + Vector128<ushort>.Count <= input.Length; i += Vector128<ushort>.Count)
+                {
+                    var chunk = Vector128.Load((ushort*)(ptr + i));
+                    var mask = Vector128.Equals(chunk, amp)
+                        | Vector128.Equals(chunk, lt)
+                        | Vector128.Equals(chunk, gt);
+                    if (mask.ExtractMostSignificantBits() != 0) return true;
+                }
+            }
+
+            // Check remaining characters
+            for (; i < input.Length; i++)
+            {
+                char c = input[i];
+                if (c == '&' || c == '<' || c == '>') return true;
+            }
+            return false;
+        }
+
+        return input.IndexOfAny(TextEscapeChars) >= 0;
+    }
+
+    /// <summary>
+    /// Fast SIMD-accelerated check for attribute special characters that need escaping.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe bool NeedsAttributeEscape(ReadOnlySpan<char> input)
+    {
+        if (Vector128.IsHardwareAccelerated && input.Length >= 16)
+        {
+            var amp = Vector128.Create((ushort)'&');
+            var lt = Vector128.Create((ushort)'<');
+            var gt = Vector128.Create((ushort)'>');
+            var quot = Vector128.Create((ushort)'"');
+
+            int i = 0;
+            fixed (char* ptr = input)
+            {
+                for (; i + Vector128<ushort>.Count <= input.Length; i += Vector128<ushort>.Count)
+                {
+                    var chunk = Vector128.Load((ushort*)(ptr + i));
+                    var mask = Vector128.Equals(chunk, amp)
+                        | Vector128.Equals(chunk, lt)
+                        | Vector128.Equals(chunk, gt)
+                        | Vector128.Equals(chunk, quot);
+                    if (mask.ExtractMostSignificantBits() != 0) return true;
+                }
+            }
+
+            for (; i < input.Length; i++)
+            {
+                char c = input[i];
+                if (c == '&' || c == '<' || c == '>' || c == '"') return true;
+            }
+            return false;
+        }
+
+        return input.IndexOfAny(AttributeEscapeChars) >= 0;
     }
 }

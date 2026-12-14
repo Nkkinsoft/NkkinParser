@@ -1,217 +1,583 @@
-﻿using System;
-using System.Collections.Generic;
-using NkkinParser.Indexing;
+﻿using NkkinParser.Indexing;
+using System.Collections.Immutable;
 
 namespace NkkinParser.Selectors;
 
+/// <summary>
+/// A parsed, document-independent selector list. Safe to share and cache globally by selector
+/// text alone: matching against a specific Document/DocumentIndex happens per call, not at
+/// construction, so one instance can be reused across documents without matching against a
+/// stale document or index.
+/// </summary>
 public sealed class CompiledSelector
 {
-    private readonly Selector? _root;
-    private readonly DocumentIndex? _index;
+    private readonly Selector[] _roots;
 
-    public CompiledSelector(string selector, DocumentIndex? index = null)
+    /// <summary>Parses <paramref name="selector"/> (a comma-separated selector list).</summary>
+    public CompiledSelector(string selector) : this(CssSelectorParser.ParseList(selector.AsSpan()))
     {
-        _root = CssSelectorParser.Parse(selector.AsSpan());
-        _index = index;
+        ArgumentNullException.ThrowIfNull(selector);
     }
 
-    public List<Element> QuerySelectorAll(Document document)
+    internal CompiledSelector(Selector[] roots)
     {
-        var results = new List<Element>();
-        if (document.DocumentElement == null) return results;
-
-        // If we have an index, we can optimize candidate selection
-        IEnumerable<Element> candidates = _index != null ? GetCandidates() : GetAllElements(document.DocumentElement);
-
-        if (candidates != null)
-        {
-            foreach (var e in candidates)
-            {
-                if (Matches(e)) results.Add(e);
-            }
-        }
-        return results;
+        _roots = roots;
     }
 
-    private IEnumerable<Element> GetCandidates()
+    /// <summary>Returns every matching element in document order.</summary>
+    public ImmutableArray<Element> QuerySelectorAll(Document document, DocumentIndex? index = null)
     {
-        if (_index == null) return Array.Empty<Element>();
-        
-        if (_root == null) return Array.Empty<Element>();
-        
-        var c = _root!.Compound;
-        if (!string.IsNullOrEmpty(c.Id) && _index.TryGetById(c.Id, out var el)) return new[] { el! };
-        if (c.Classes.Length > 0) return _index.GetByClass(c.Classes[0]) ?? (IEnumerable<Element>)Array.Empty<Element>();
-        if (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*") return _index.GetByTag(c.TagName) ?? (IEnumerable<Element>)Array.Empty<Element>();
-        
-        if (_index.DocumentElement == null) return Array.Empty<Element>();
-        return GetAllElements(_index.DocumentElement);
+        var results = ImmutableArray.CreateBuilder<Element>();
+        Collect(document.DocumentElement, index, exclude: null, results, firstOnly: false);
+        return results.DrainToImmutable();
     }
 
-    private List<Element> GetAllElements(Element root)
+    /// <summary>Returns the first matching element in document order, stopping as soon as it is found.</summary>
+    public Element? QuerySelector(Document document, DocumentIndex? index = null) =>
+        Collect(document.DocumentElement, index, exclude: null, results: null, firstOnly: true);
+
+    private int CapacityHint(DocumentIndex index)
     {
-        var list = new List<Element>();
-        Traverse(root, list);
-        return list;
+        long estimate = 0;
+        foreach (var branch in _roots) estimate += EstimateCandidates(branch, index);
+        return (int)Math.Min(estimate, 16384);
     }
 
-    private void Traverse(Element? e, List<Element> list)
+    // DOM semantics for Element.querySelector(All): descendants only, never the element itself.
+    internal ImmutableArray<Element> QueryDescendants(Element scope)
     {
-        if (e == null) return;
-        list.Add(e);
-        for (var child = e.FirstChild; child != null; child = child.NextSibling)
-        {
-            if (child is Element childElement)
-                Traverse(childElement, list);
-        }
+        var results = ImmutableArray.CreateBuilder<Element>();
+        Collect(scope, null, exclude: scope, results, firstOnly: false);
+        return results.DrainToImmutable();
     }
 
+    internal Element? QueryFirstDescendant(Element scope) =>
+        Collect(scope, null, exclude: scope, results: null, firstOnly: true);
+
+    /// <summary>True if <paramref name="element"/> matches any branch of the selector list.</summary>
     public bool Matches(Element element)
     {
-        if (_root == null) return false;
-        return MatchesInternal(element, _root);
-    }
-
-    private bool MatchesInternal(Element element, Selector selector)
-    {
-        if (!MatchesCompound(element, selector.Compound)) return false;
-
-        if (selector.Next == null) return true;
-
-        switch (selector.Combinator)
+        foreach (var root in _roots)
         {
-            case Combinator.Descendant:
-                var parent = element.Parent as Element;
-                while (parent != null)
-                {
-                    if (MatchesInternal(parent, selector.Next)) return true;
-                    parent = parent.Parent as Element;
-                }
-                return false;
-
-            case Combinator.Child:
-                return element.Parent is Element p && MatchesInternal(p, selector.Next);
-
-            case Combinator.NextSibling:
-                for (var sib = element.PreviousSibling; sib != null; sib = sib.PreviousSibling)
-                {
-                    if (sib is Element e)
-                        return MatchesInternal(e, selector.Next);
-                }
-                return false;
-
-            case Combinator.SubsequentSibling:
-                for (var sib = element.PreviousSibling; sib != null; sib = sib.PreviousSibling)
-                {
-                    if (sib is Element e)
-                    {
-                        if (MatchesInternal(e, selector.Next)) return true;
-                    }
-                }
-                return false;
-
-            default:
-                break;
+            if (MatchesInternal(element, root, scope: null)) return true;
         }
         return false;
     }
 
-    private bool MatchesCompound(Element element, CompoundSelector compound)
+    private Element? Collect(Element? root, DocumentIndex? index, Element? exclude, ImmutableArray<Element>.Builder? results, bool firstOnly)
+    {
+        if (root is null || _roots.Length == 0) return null;
+        if (index is not null && !ReferenceEquals(index.IndexedDocument, root.OwnerDocument))
+            index = null;
+
+        if (index is null) return WalkAll(root, exclude, results, firstOnly);
+
+        if (_roots.Length == 1)
+        {
+            foreach (var element in GetCandidates(_roots[0], index))
+            {
+                if (ReferenceEquals(element, exclude) || !MatchesInternal(element, _roots[0], scope: null)) continue;
+                if (firstOnly) return element;
+                results!.Add(element);
+            }
+            return null;
+        }
+
+        // Several branches can match the same element, and the union must be in document order
+        // whatever the branch order. Gathering candidates through the index only pays off when the
+        // branches are selective; if together they touch more than a quarter of the elements, a
+        // single document-order walk is cheaper than a de-dupe set plus an ordering walk.
+        long candidates = 0;
+        foreach (var branch in _roots) candidates += EstimateCandidates(branch, index);
+        if (candidates > index.ElementCount / 4) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly);
+
+        var seen = new HashSet<Element>();
+        foreach (var branch in _roots)
+        {
+            foreach (var element in GetCandidates(branch, index))
+            {
+                if (!ReferenceEquals(element, exclude) && MatchesInternal(element, branch, scope: null))
+                    seen.Add(element);
+            }
+        }
+        if (seen.Count == 0) return null;
+
+        var order = new Stack<Element>();
+        order.Push(index.DocumentElement ?? root);
+        while (order.Count > 0)
+        {
+            var current = order.Pop();
+            if (seen.Contains(current))
+            {
+                if (firstOnly) return current;
+                results!.Add(current);
+            }
+            PushChildrenInReverse(current, order);
+        }
+        return null;
+    }
+
+    // One document-order walk testing every branch: no candidate lists, no de-dupe set, and no
+    // traversal stack (it follows parent/sibling links), so wide documents cost nothing extra.
+    private Element? WalkAll(Element root, Element? exclude, ImmutableArray<Element>.Builder? results, bool firstOnly)
+    {
+        Element? node = root;
+        while (node != null)
+        {
+            if (!ReferenceEquals(node, exclude) && MatchesAny(node, exclude))
+            {
+                if (firstOnly) return node;
+                results!.Add(node);
+            }
+
+            var next = !ReferenceEquals(node, root) && node.IsTemplate ? null : FirstElementChild(node);
+            while (next == null && node != null && !ReferenceEquals(node, root))
+            {
+                next = NextElementSibling(node);
+                if (next == null) node = node.Parent as Element;
+            }
+            node = next;
+        }
+        return null;
+    }
+
+    private static Element? FirstElementChild(Element element)
+    {
+        for (var c = element.FirstChild; c != null; c = c.NextSibling)
+            if (c is Element e) return e;
+        return null;
+    }
+
+    private static Element? NextElementSibling(Element element)
+    {
+        for (var c = element.NextSibling; c != null; c = c.NextSibling)
+            if (c is Element e) return e;
+        return null;
+    }
+
+    private static int EstimateCandidates(Selector root, DocumentIndex index)
+    {
+        var c = root.Compound;
+        if (!string.IsNullOrEmpty(c.Id)) return index.GetAllById(c.Id).Length;
+        if (c.Classes.Length > 0) return index.GetClassCandidates(c.Classes[0]).Length;
+        if (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*") return index.GetTagCandidates(c.TagName).Length;
+        return index.ElementCount;
+    }
+
+    private static IEnumerable<Element> GetCandidates(Selector root, DocumentIndex index)
+    {
+        var c = root.Compound;
+        if (!string.IsNullOrEmpty(c.Id)) return index.GetAllById(c.Id);
+        if (c.Classes.Length > 0) return index.GetClassCandidates(c.Classes[0]);
+        if (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*") return index.GetTagCandidates(c.TagName);
+
+        return index.DocumentElement is { } documentElement ? Descendants(documentElement) : [];
+    }
+
+    private static IEnumerable<Element> Descendants(Element root)
+    {
+        var pending = new Stack<Element>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var element = pending.Pop();
+            yield return element;
+            PushChildrenInReverse(element, pending);
+        }
+    }
+
+    private static void PushChildrenInReverse(Element element, Stack<Element> pending)
+    {
+        if (element.IsTemplate) return; // template content is inert
+        for (var child = element.LastChild; child != null; child = child.PreviousSibling)
+        {
+            if (child is Element childElement) pending.Push(childElement);
+        }
+    }
+
+    internal bool MatchesScoped(Element element, Element scope) => MatchesAny(element, scope);
+
+    // Element queries bind :scope to the element they run on (exclude is that element); document
+    // queries leave it null, where :scope means the root element.
+    private bool MatchesAny(Element element, Element? scope)
+    {
+        foreach (var root in _roots)
+        {
+            if (MatchesInternal(element, root, scope)) return true;
+        }
+        return false;
+    }
+
+    private static bool MatchesInternal(Element element, Selector selector, Element? scope)
+    {
+        if (!MatchesCompound(element, selector.Compound, scope)) return false;
+
+        if (selector.Next == null) return true;
+
+        return selector.Combinator switch
+        {
+            Combinator.Descendant => MatchDescendant(element, selector.Next, scope),
+            Combinator.Child => element.Parent is Element p && MatchesInternal(p, selector.Next, scope),
+            Combinator.NextSibling => MatchNextSibling(element, selector.Next, scope),
+            Combinator.SubsequentSibling => MatchSubsequentSibling(element, selector.Next, scope),
+            _ => false
+        };
+    }
+
+    private static bool MatchDescendant(Element element, Selector next, Element? scope)
+    {
+        var parent = element.Parent as Element;
+        while (parent != null)
+        {
+            if (MatchesInternal(parent, next, scope)) return true;
+            parent = parent.Parent as Element;
+        }
+        return false;
+    }
+
+    private static bool MatchNextSibling(Element element, Selector next, Element? scope)
+    {
+        for (var sib = element.PreviousSibling; sib != null; sib = sib.PreviousSibling)
+        {
+            if (sib is Element e) return MatchesInternal(e, next, scope);
+        }
+        return false;
+    }
+
+    private static bool MatchSubsequentSibling(Element element, Selector next, Element? scope)
+    {
+        for (var sib = element.PreviousSibling; sib != null; sib = sib.PreviousSibling)
+        {
+            if (sib is Element e && MatchesInternal(e, next, scope)) return true;
+        }
+        return false;
+    }
+
+    private static bool MatchesCompound(Element element, CompoundSelector compound, Element? scope)
     {
         if (!string.IsNullOrEmpty(compound.TagName) && compound.TagName != "*" && !string.Equals(element.TagName, compound.TagName, StringComparison.OrdinalIgnoreCase))
             return false;
 
-        if (!string.IsNullOrEmpty(compound.Id) && !string.Equals(element.Attributes.Get("id"), compound.Id, StringComparison.Ordinal))
+        var attributes = element.Attributes;
+
+        if (!string.IsNullOrEmpty(compound.Id) &&
+            !(attributes.TryGetSpan("id", out var id) && id.SequenceEqual(compound.Id)))
             return false;
 
         if (compound.Classes.Length > 0)
         {
-            var elementClass = element.Attributes.Get("class");
-            if (string.IsNullOrEmpty(elementClass)) return false;
-            
-            var classes = elementClass.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (!attributes.TryGetSpan("class", out var elementClass) || elementClass.IsEmpty) return false;
             foreach (var cls in compound.Classes)
             {
-                bool found = false;
-                foreach (var c in classes)
-                {
-                    if (string.Equals(c, cls, StringComparison.OrdinalIgnoreCase))
+                if (!HtmlUtils.ClassListContains(elementClass, cls, StringComparison.OrdinalIgnoreCase)) return false;
+            }
+        }
+
+        foreach (var attr in compound.Attributes)
+        {
+            if (!attributes.TryGetSpan(attr.Name, out var val)) return false;
+            if (attr.Operator == AttributeOperator.Exists) continue;
+
+            var cmp = attr.CaseInsensitive ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            ReadOnlySpan<char> expected = attr.Value;
+            switch (attr.Operator)
+            {
+                case AttributeOperator.Equals:
+                    if (!val.Equals(expected, cmp)) return false;
+                    break;
+                case AttributeOperator.NotEquals:
+                    if (val.Equals(expected, cmp)) return false;
+                    break;
+                case AttributeOperator.StartsWith:
+                    if (!val.StartsWith(expected, cmp)) return false;
+                    break;
+                case AttributeOperator.EndsWith:
+                    if (!val.EndsWith(expected, cmp)) return false;
+                    break;
+                case AttributeOperator.Includes:
+                    if (!HtmlUtils.ClassListContains(val, expected, cmp)) return false;
+                    break;
+                case AttributeOperator.Substring:
+                    if (val.IndexOf(expected, cmp) < 0) return false;
+                    break;
+                case AttributeOperator.DashMatch:
+                    if (!val.Equals(expected, cmp) &&
+                        !(val.Length > expected.Length && val[expected.Length] == '-' && val.StartsWith(expected, cmp)))
+                        return false;
+                    break;
+            }
+        }
+
+        foreach (var pc in compound.PseudoClasses)
+        {
+            switch (pc.Type)
+            {
+                case PseudoClassType.FirstChild:
+                    if (HasElementSibling(element.PreviousSibling, forward: false)) return false;
+                    break;
+
+                case PseudoClassType.LastChild:
+                    if (HasElementSibling(element.NextSibling, forward: true)) return false;
+                    break;
+
+                case PseudoClassType.OnlyChild:
+                    if (HasElementSibling(element.PreviousSibling, forward: false) ||
+                        HasElementSibling(element.NextSibling, forward: true)) return false;
+                    break;
+
+                case PseudoClassType.NthChild:
+                    if (pc.InnerSelectors is { } ofChild)
                     {
-                        found = true;
-                        break;
+                        if (!MatchesList(element, ofChild, scope) ||
+                            !MatchesNthFormula(GetFilteredIndex(element, ofChild, scope, fromEnd: false), pc.NthA, pc.NthB)) return false;
                     }
-                }
-                if (!found) return false;
-            }
-        }
+                    else if (!MatchesNthFormula(GetElementIndex(element), pc.NthA, pc.NthB)) return false;
+                    break;
 
-        if (compound.Attributes.Length > 0)
-        {
-            foreach (var attr in compound.Attributes)
-            {
-                var val = element.Attributes.Get(attr.Name);
-                if (attr.Operator == AttributeOperator.Exists)
-                {
-                    if (!element.Attributes.Contains(attr.Name)) return false;
-                    continue;
-                }
+                case PseudoClassType.FirstOfType:
+                    if (!IsFirstOfType(element)) return false;
+                    break;
 
-                switch (attr.Operator)
-                {
-                    case AttributeOperator.Equals:
-                        if (!string.Equals(val, attr.Value, StringComparison.Ordinal)) return false;
-                        break;
-                    case AttributeOperator.NotEquals:
-                        if (string.Equals(val, attr.Value, StringComparison.Ordinal)) return false;
-                        break;
-                    case AttributeOperator.StartsWith:
-                        if (!val.StartsWith(attr.Value, StringComparison.Ordinal)) return false;
-                        break;
-                    case AttributeOperator.EndsWith:
-                        if (!val.EndsWith(attr.Value, StringComparison.Ordinal)) return false;
-                        break;
-                    case AttributeOperator.Contains:
-                        if (!val.Contains(attr.Value, StringComparison.Ordinal)) return false;
-                        break;
-                }
-            }
-        }
+                case PseudoClassType.LastOfType:
+                    if (!IsLastOfType(element)) return false;
+                    break;
 
-        if (compound.PseudoClasses.Length > 0)
-        {
-            foreach (var pc in compound.PseudoClasses)
-            {
-                switch (pc.Type)
-                {
-                    case PseudoClassType.FirstChild:
-                        for (var pre = element.PreviousSibling; pre != null; pre = pre.PreviousSibling)
-                            if (pre is Element) return false;
-                        break;
+                case PseudoClassType.OnlyOfType:
+                    if (!IsFirstOfType(element) || !IsLastOfType(element)) return false;
+                    break;
 
-                    case PseudoClassType.LastChild:
-                        for (var next = element.NextSibling; next != null; next = next.NextSibling)
-                            if (next is Element) return false;
-                        break;
+                case PseudoClassType.NthOfType:
+                    if (!MatchesNthFormula(GetElementIndexOfType(element), pc.NthA, pc.NthB)) return false;
+                    break;
 
-                    case PseudoClassType.NthChild:
-                        if (int.TryParse(pc.Argument, out int n))
-                        {
-                            if (GetElementIndex(element) != n) return false;
-                        }
-                        break;
+                case PseudoClassType.NthLastChild:
+                    if (pc.InnerSelectors is { } ofLast)
+                    {
+                        if (!MatchesList(element, ofLast, scope) ||
+                            !MatchesNthFormula(GetFilteredIndex(element, ofLast, scope, fromEnd: true), pc.NthA, pc.NthB)) return false;
+                    }
+                    else if (!MatchesNthFormula(GetElementIndexFromEnd(element), pc.NthA, pc.NthB)) return false;
+                    break;
 
-                    case PseudoClassType.Not:
-                        if (pc.InnerSelector != null && MatchesInternal(element, pc.InnerSelector))
-                            return false;
-                        break;
-                }
+                case PseudoClassType.NthLastOfType:
+                    if (!MatchesNthFormula(GetElementIndexOfTypeFromEnd(element), pc.NthA, pc.NthB)) return false;
+                    break;
+
+                case PseudoClassType.Empty:
+                    // No element children and no non-empty text (comments are ignored).
+                    for (var child = element.FirstChild; child != null; child = child.NextSibling)
+                        if (child is Element || child is Text { Data.Length: > 0 }) return false;
+                    break;
+
+                case PseudoClassType.Root:
+                    if (element.Parent is not Document) return false;
+                    break;
+
+                case PseudoClassType.Not:
+                    if (pc.InnerSelectors is { } inner && MatchesList(element, inner, scope)) return false;
+                    break;
+
+                case PseudoClassType.Is:
+                case PseudoClassType.Where:
+                    if (pc.InnerSelectors is not { } any || !MatchesList(element, any, scope)) return false;
+                    break;
+
+                case PseudoClassType.Has:
+                    if (pc.InnerSelectors is not { Length: > 0 } relative || !HasRelative(element, relative)) return false;
+                    break;
+
+                case PseudoClassType.Scope:
+                    if (scope is null ? element.Parent is not Document : !ReferenceEquals(element, scope)) return false;
+                    break;
+
+                case PseudoClassType.Checked:
+                    if (!FormState.IsChecked(element)) return false;
+                    break;
+
+                case PseudoClassType.Disabled:
+                    if (!FormState.CanBeDisabled(element) || !FormState.IsDisabled(element)) return false;
+                    break;
+
+                case PseudoClassType.Enabled:
+                    if (!FormState.CanBeDisabled(element) || FormState.IsDisabled(element)) return false;
+                    break;
+
+                case PseudoClassType.Required:
+                    if (!FormState.IsRequirable(element) || !attributes.Contains("required")) return false;
+                    break;
+
+                case PseudoClassType.Optional:
+                    if (!FormState.IsRequirable(element) || attributes.Contains("required")) return false;
+                    break;
+
+                case PseudoClassType.AnyLink:
+                    if (element.Namespace != ElementNamespace.Html || element.TagName is not ("a" or "area") || !attributes.Contains("href")) return false;
+                    break;
+
+                case PseudoClassType.ReadWrite:
+                    if (!FormState.IsReadWrite(element)) return false;
+                    break;
+
+                case PseudoClassType.ReadOnly:
+                    if (FormState.IsReadWrite(element)) return false;
+                    break;
+
+                case PseudoClassType.PlaceholderShown:
+                    if (!FormState.IsPlaceholderShown(element)) return false;
+                    break;
+
+                case PseudoClassType.Contains:
+                    if (pc.Argument.Length > 0 && element.TextContent.IndexOf(pc.Argument, StringComparison.Ordinal) < 0) return false;
+                    break;
+
+                default:
+                    // Pseudo-classes this engine does not implement (:hover, :checked, ...) match
+                    // nothing rather than silently matching everything.
+                    return false;
             }
         }
 
         return true;
     }
 
-    private int GetElementIndex(Element element)
+    private static bool MatchesList(Element element, Selector[] list, Element? scope)
+    {
+        foreach (var branch in list)
+            if (MatchesInternal(element, branch, scope)) return true;
+        return false;
+    }
+
+    // :has(): each branch is ":scope <combinator> ...", so a candidate must match it with :scope
+    // bound to `element`. Descendant/child branches can only be satisfied inside the element;
+    // sibling branches by a later sibling or something inside one.
+    private static bool HasRelative(Element element, Selector[] branches)
+    {
+        bool needDescendants = false, needSiblings = false;
+        foreach (var branch in branches)
+        {
+            // The chain is stored right-to-left, so the combinator next to :scope is on the link
+            // whose Next is the :scope compound.
+            var link = branch;
+            while (link.Next is { Next: not null } next) link = next;
+            if (link.Combinator is Combinator.NextSibling or Combinator.SubsequentSibling) needSiblings = true;
+            else needDescendants = true;
+        }
+
+        if (needDescendants && element.FirstChild is not null && !element.IsTemplate && SearchSubtree(element, element, branches, includeRoot: false))
+            return true;
+
+        if (needSiblings)
+        {
+            for (var sib = element.NextSibling; sib != null; sib = sib.NextSibling)
+            {
+                if (sib is Element e && SearchSubtree(e, element, branches, includeRoot: true)) return true;
+            }
+        }
+        return false;
+    }
+
+    // Iterative pre-order walk of root's subtree (template content is inert).
+    private static bool SearchSubtree(Element root, Element scope, Selector[] branches, bool includeRoot)
+    {
+        Element? node = includeRoot ? root : FirstElementChild(root);
+        if (node is null) return false;
+        while (node != null)
+        {
+            if (MatchesList(node, branches, scope)) return true;
+
+            var next = node.IsTemplate ? null : FirstElementChild(node);
+            while (next == null && node != null && !ReferenceEquals(node, root))
+            {
+                next = NextElementSibling(node);
+                if (next == null)
+                {
+                    node = node.Parent as Element;
+                    if (ReferenceEquals(node, root)) node = null;
+                }
+            }
+            node = next;
+        }
+        return false;
+    }
+
+    // 1-based position of element among its siblings that match `filter` (for :nth-child(An+B of S)).
+    private static int GetFilteredIndex(Element element, Selector[] filter, Element? scope, bool fromEnd)
+    {
+        int index = 1;
+        for (var sib = fromEnd ? element.NextSibling : element.PreviousSibling; sib != null; sib = fromEnd ? sib.NextSibling : sib.PreviousSibling)
+        {
+            if (sib is Element e && MatchesList(e, filter, scope)) index++;
+        }
+        return index;
+    }
+
+    private static bool HasElementSibling(Node? start, bool forward)
+    {
+        for (var sib = start; sib != null; sib = forward ? sib.NextSibling : sib.PreviousSibling)
+            if (sib is Element) return true;
+        return false;
+    }
+
+    private static bool IsFirstOfType(Element element)
+    {
+        for (var pre = element.PreviousSibling; pre != null; pre = pre.PreviousSibling)
+        {
+            if (pre is Element pe && string.Equals(pe.TagName, element.TagName, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
+    }
+
+    private static bool IsLastOfType(Element element)
+    {
+        for (var next = element.NextSibling; next != null; next = next.NextSibling)
+        {
+            if (next is Element ne && string.Equals(ne.TagName, element.TagName, StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        return true;
+    }
+
+    private static int GetElementIndexOfType(Element element)
+    {
+        int index = 1;
+        for (var pre = element.PreviousSibling; pre != null; pre = pre.PreviousSibling)
+        {
+            if (pre is Element pe && string.Equals(pe.TagName, element.TagName, StringComparison.OrdinalIgnoreCase)) index++;
+        }
+        return index;
+    }
+
+    private static int GetElementIndexFromEnd(Element element)
+    {
+        int index = 1;
+        for (var next = element.NextSibling; next != null; next = next.NextSibling)
+        {
+            if (next is Element) index++;
+        }
+        return index;
+    }
+
+    private static int GetElementIndexOfTypeFromEnd(Element element)
+    {
+        int index = 1;
+        for (var next = element.NextSibling; next != null; next = next.NextSibling)
+        {
+            if (next is Element ne && string.Equals(ne.TagName, element.TagName, StringComparison.OrdinalIgnoreCase)) index++;
+        }
+        return index;
+    }
+
+    // Evaluates the CSS An+B formula: element at 1-based `index` matches if there exists an
+    // integer k >= 0 with index == A*k + B (A == 0 degenerates to "index == B").
+    private static bool MatchesNthFormula(int index, int a, int b)
+    {
+        if (a == 0) return index == b;
+
+        int diff = index - b;
+        if (diff % a != 0) return false;
+        return diff / a >= 0;
+    }
+
+    private static int GetElementIndex(Element element)
     {
         int index = 1;
         for (var pre = element.PreviousSibling; pre != null; pre = pre.PreviousSibling)

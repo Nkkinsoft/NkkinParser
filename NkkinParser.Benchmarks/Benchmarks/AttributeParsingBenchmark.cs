@@ -1,6 +1,4 @@
 using BenchmarkDotNet.Attributes;
-using System;
-using System.Buffers;
 using System.Text;
 
 namespace NkkinParser.Benchmarks.Benchmarks;
@@ -9,8 +7,6 @@ namespace NkkinParser.Benchmarks.Benchmarks;
 public class AttributeParsingBenchmark
 {
     private string _sampleTag = string.Empty;
-    private NkkinParser.ArenaAllocator? _arena;
-    private NkkinParser.StringInterner? _interner;
 
     [GlobalSetup]
     public void Setup()

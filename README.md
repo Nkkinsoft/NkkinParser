@@ -1,171 +1,315 @@
-[README.md](https://github.com/user-attachments/files/24337847/README.md)
-# NkkinParser 🚀
+<p align="center">
+  <img src="assets/nkkinparser-banner.png" alt="NkkinParser: fast HTML5 parsing and CSS selectors for .NET" width="100%">
+</p>
 
-**The fastest, near-zero-allocation HTML5 parser for .NET 10**
+# NkkinParser
 
-[![.NET 10](https://img.shields.io/badge/.NET-10-blue.svg)](https://dotnet.microsoft.com/) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT) [![Stars](https://img.shields.io/github/stars/Nkkinsoft/NkkinParser?style=social)](https://github.com/Nkkinsoft/NkkinParser)
+**A fast, low-allocation HTML5 parser and CSS selector engine for .NET 10 and .NET 11.**
 
-NkkinParser is an ultra-high-performance, tolerant HTML5 parser and compiled CSS selector engine for .NET 10. Implemented with `ReadOnlySpan<char>`, unsafe hot paths, SIMD acceleration (AVX/Vector512), and arena-backed allocations, NkkinParser delivers substantially better throughput and far fewer heap allocations than common .NET parsers.
+[![.NET 10 | 11](https://img.shields.io/badge/.NET-10%20%7C%2011-blue.svg)](https://dotnet.microsoft.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Stars](https://img.shields.io/github/stars/Nkkinsoft/NkkinParser?style=social)](https://github.com/Nkkinsoft/NkkinParser/stargazers)
 
-Key differentiators:
+NkkinParser turns real-world, messy HTML into a DOM the way a browser would, then lets you query it with CSS selectors. It has **no dependencies**, and on the benchmarks in this repo it parses roughly **2.7× faster than AngleSharp and 3.3× faster than HtmlAgilityPack** with about half of AngleSharp's allocations. Its indexed selector queries run about 1.8× faster than AngleSharp's at 0.4× the allocation ([details and caveats](#performance)).
 
-- SIMD-accelerated scanning and decoding where available
-- Arena allocation + pooled buffers for near-zero allocations
-- Compiled selectors with optional `DocumentIndex` (id/class/tag) for O(1) candidate selection
-- Streaming pull parsing via `IAsyncEnumerable<Node>` for very large documents
-- No external dependencies; pure .NET 10
+It is checked three ways: **~94% of the html5lib tree-construction cases** (and 92% of the fragment cases), **28 real web pages that match AngleSharp** on body text and 840 selector results, and **seeded fuzzing** for hangs, crashes and corrupt trees ([how](#how-it-is-verified)).
 
----
+- [Install](#install) · [Quick start](#quick-start) · [Usage](#usage) · [Editing the DOM](#navigating-and-editing-the-dom) · [CSS selectors](#supported-css-selectors)
+- [How the DOM behaves](#how-the-dom-behaves) · [Performance](#performance) · [Verification](#how-it-is-verified)
+- [Limitations](#limitations) · [Development](#development)
 
-## Performance summary (combined)
+## Install
 
-The repository includes a BenchmarkDotNet suite comparing NkkinParser, AngleSharp and HtmlAgilityPack across multiple workloads. Below are representative results (your mileage will vary by CPU, available SIMD support, and input documents).
+NkkinParser targets `net10.0` and `net11.0`, has no external dependencies, and is trim- and Native-AOT-compatible. Query results are `ImmutableArray<Element>`: use `.Length` (not `.Count`).
 
-| Benchmark | Library | Mean (ms) | Error (ms) | StdDev (ms) | Median (ms) | Allocated |
-|---|---:|---:|---:|---:|---:|---:|
-| Selector | AngleSharp | 1151.87 | 22.68 | 30.28 | 1132.40 | 257.78 KB |
-| Selector | NkkinParser | 0.000575 | 0.00000185 | 0.00000164 | 0.000574 | 1.27 KB |
-| Selector | HtmlAgilityPack | 361.60 | 5.46 | 4.84 | 361.60 | 24.27 MB |
-| Parsing | AngleSharp | 185.21 | 6.45 | 19.01 | 185.21 | 77.24 MB |
-| Parsing | NkkinParser | 39.87 | 1.05 | 3.08 | 39.87 | 70.53 MB |
-| Streaming | NkkinParser (sync) | 22.11 | 0.44 | 1.02 | 22.17 | 51.49 MB |
-| Streaming | NkkinParser (async) | 46.97 | 0.25 | 0.21 | 47.01 | 56.42 MB |
+```bash
+dotnet add package NkkinParser        # once published to NuGet
+```
 
-> High-level takeaway: NkkinParser consistently outperforms AngleSharp for parse throughput and selector queries while producing far fewer allocations in selector workloads. Selector times for NkkinParser assume a pre-built `DocumentIndex` (amortizes index build cost across repeated queries).
+Until then, reference the project directly (`NkkinParser/NkkinParser.csproj`) or build a package yourself with `dotnet pack -c Release NkkinParser`.
 
----
-
-## Key features
-
-- ⚡ SIMD-accelerated parsing and scanning (AVX2/AVX-512/Vector512)
-- 🧠 Near-zero allocations: spans, stackalloc, arena-backed buffers
-- 🔧 Full tolerant HTML5 parsing (quirks mode & robust recovery)
-- 🔎 Compiled CSS selector engine with optional `DocumentIndex` for ultrafast queries
-- 📡 Streaming `IAsyncEnumerable<Node>` parser for huge documents
-- 🌐 Direct parsing from URLs / streams (auto-decompression handled externally)
-- 🧪 BenchmarkDotNet suite included (Parsing, Selector, Streaming, Attribute workloads)
-- ✅ Comprehensive unit tests
-
----
-
-## Quick start — examples
-
-Below are common usage patterns. All examples assume you reference the `NkkinParser` project or package and target .NET 10.
-
-### 1) Full DOM parsing from a string
+## Quick start
 
 ```csharp
 using NkkinParser;
 
-string html = await File.ReadAllTextAsync("page.html");
-using var parser = new HtmlParser(html);
-var document = parser.Parse();
+var document = HtmlParser.Parse(html);
 
-var images = document.QuerySelectorAll("img[src]");
-foreach (var img in images)
-    Console.WriteLine(img.Attributes.Get("src"));
+foreach (var link in document.QuerySelectorAll("a[href]"))
+    Console.WriteLine($"{link.TextContent} -> {link.GetAttribute("href")}");
+
+Console.WriteLine(document.Title);
+Console.WriteLine(document.ToPlainText());   // readable text, one block per line
 ```
 
-### 2) Direct from URL (fetch then parse)
+`GetAttribute(name)` returns `null` when the attribute is missing; `Attributes.Get(name)` returns an empty string instead. For parse loops, or to read `DetectedEncoding`, keep the parser: `using var parser = new HtmlParser(html); var document = parser.Parse();`.
+
+## What you get
+
+| | |
+|---|---|
+| **Browser-like DOM** | Implied `<html>`/`<head>`/`<body>`, the WHATWG *adoption agency algorithm* for misnested formatting (`<b><i></b></i>`), tables with foster-parenting and implied `tbody`/`tr`, `<template>`, auto-closing `<p>`/`<li>`/`<dt>`/`<dd>`/headings/`<option>`/ruby, scope-aware end tags, and correct raw-text handling for `<script>`, `<style>`, `<title>`, `<textarea>`, `<iframe>`, `<xmp>`. |
+| **Inline SVG & MathML** | Elements carry `Element.Namespace`, keep their camelCase names (`viewBox`, `foreignObject`), honour `/>`, and hand HTML back at integration points. |
+| **Character references** | All 2,231 WHATWG named entities, legacy names without a semicolon (`&copy 2020`), the attribute ambiguity rule (`?a=1&copy=2` is left alone), and numeric references including emoji and invalid code points. |
+| **Encodings** | BOM, HTTP `Content-Type` charset and `<meta charset>`, in the browser's order of priority; `latin1`/`iso-8859-1`/`ascii` mean windows-1252, as in browsers. |
+| **CSS selectors** | Selectors Level 4 essentials, including `:is()`, `:where()`, `:has()` and `:nth-child(An+B of S)`, form-state pseudo-classes and CSS escapes. Compiled once and cached process-wide, optionally accelerated by a per-document index. |
+| **A DOM you can edit** | Navigation (`Children`, `Closest`, `Matches`, `Descendants()`), attribute and class editing, `AppendChild`/`InsertBefore`/`Remove`/`ReplaceWith`/`CloneNode`, URL resolution against `<base href>`, and readable-text extraction. |
+| **Streaming** | A DOM-free pull parser, an `IAsyncEnumerable<Node>` view, and `HtmlLoader.LoadAsync(url)` with decompression and a response-size cap. |
+| **Built for throughput** | `ReadOnlySpan<char>` tokenizer, BCL-vectorized scanning (`IndexOf`/`SearchValues`), interned names, one-buffer attribute storage, arena allocation with opt-in node pooling. Tree walks are iterative, so 100,000-level-deep input cannot overflow the stack. |
+
+## Usage
+
+### Parsing bytes, streams and URLs
 
 ```csharp
-using var http = new HttpClient();
-string html = await http.GetStringAsync("https://example.com/");
-using var parser = new HtmlParser(html);
-var doc = parser.Parse();
+// Raw bytes: the encoding is detected from the BOM / <meta charset>.
+// If an HTTP header declared a charset, pass it: it outranks <meta>, but not a BOM.
+using var fromBytes = new HtmlParser(bytes);
+var doc = fromBytes.Parse();
+Console.WriteLine(fromBytes.DetectedEncoding?.WebName);
+
+// One-shot helpers.
+var fromString = HtmlParser.Parse("<p>hi</p>");
+var fromSpan   = HtmlParser.Parse(bytes);
+var withHeader = HtmlParser.Parse(bytes, EncodingDetector.GetEncoding("windows-1256"));
+var fromStream = HtmlParser.Parse(File.OpenRead("page.html"));
+
+// Straight from a URL (HTTP/HTTPS only, 32 MiB default cap, compressed responses handled).
+// The Content-Type charset is honoured and page.BaseUri is the final URL after redirects.
+var page = await HtmlLoader.LoadAsync("https://example.com/");
+var custom = await HtmlLoader.LoadAsync(
+    new Uri("https://example.com/"),
+    new HtmlLoadOptions { MaxResponseBytes = 4 * 1024 * 1024, Headers = { ["User-Agent"] = "my-bot/1.0" } });
 ```
 
-### 3) Streaming pull parsing (low memory)
+### Queries and serialization
 
 ```csharp
-using var http = new HttpClient();
-using var stream = await http.GetStreamAsync("https://example.com/large-page");
-await foreach (var node in HtmlParser.ParseAsync(stream))
+var article = document.QuerySelector("article");
+var links   = article?.QuerySelectorAll("a[href]");   // descendants only, never `article` itself
+
+string text  = article!.TextContent;
+string inner = article.InnerHtml;
+string outer = article.OuterHtml;
+string all   = HtmlSerializer.Serialize(document);
+
+article.InnerHtml = "<h2>New</h2><p>Replaced content</p>";       // parsed as the element's content, like innerHTML
+var cells = HtmlParser.ParseFragment("<td>1<td>2", "tr");          // detached nodes, parsed for a <tr> context
+```
+
+`ParseFragment` and the `InnerHtml` setter follow the standard fragment algorithm: the context decides how the markup is read, so bare `<td>` cells are valid in a `tr`, `textarea`/`script` content stays text, and `svg` parses SVG elements.
+
+Text and attribute values are entity-escaped on output; `script`, `style`, `xmp`, `iframe`, `noembed`, `noframes`, `plaintext` and `noscript` content is written verbatim.
+
+### Navigating and editing the DOM
+
+```csharp
+var card = document.QuerySelector(".card")!;
+
+string id = card.Id;                                   // attribute shortcuts
+bool featured = card.HasClass("featured");
+foreach (var child in card.Children) { }               // element-only navigation (also FirstElementChild, ParentElement…)
+Element? section = card.Closest("section");
+bool hasImage = card.Matches("div.card:has(> img)");
+
+card.SetAttribute("data-seen", "1");
+card.AddClass("read");
+card.RemoveAttribute("style");
+
+var note = document.CreateElement("p");
+note.SetTextContent("Checked by NkkinParser");
+card.AppendChild(note);
+card.QuerySelector("script")?.Remove();
+
+var copy = (Element)card.CloneNode();       // deep copy, detached
+string html = card.OuterHtml;               // serialize the edited tree
+```
+
+Edits keep the tree valid: inserting a node into itself or its own descendant throws, and a moved node is detached from its old position first. Queries see edits immediately; a `DocumentIndex` built before an edit does not, so build a new one afterwards.
+
+### Links and readable text
+
+```csharp
+document.BaseUri = new Uri("https://example.com/news/");      // HtmlLoader sets this for you
+Uri? next = document.QuerySelector("a.next")?.ResolveUrl();     // honours <base href>
+Uri? image = document.QuerySelector("img")?.ResolveUrl("src");
+
+string text = document.QuerySelector("article")!.ToPlainText();
+// Paragraphs and headings are separated by blank lines, list items and divs by line breaks,
+// table cells by tabs; script/style/template/noscript are skipped and <pre> is kept verbatim.
+```
+
+`TextContent` stays the raw concatenation of every text node, as in the DOM standard.
+
+### Repeated queries: index the document
+
+```csharp
+var index = new NkkinParser.Indexing.DocumentIndex(document);   // one walk: ids, classes, tags
+
+// Build the index once per document and reuse it. Selectors are compiled once and cached.
+var cards = document.QuerySelectorAll("div.card > a[href], #search", index);
+```
+
+### Streaming
+
+```csharp
+// No DOM: a forward-only reader over the token stream (ref struct, near-zero allocation).
+var reader = new NkkinPullParser(html);
+while (reader.Read())
 {
-    if (node is Element e && e.TagName == "a")
-        Console.WriteLine(e.Attributes.Get("href"));
+    if (reader.CurrentType == NodeType.Element && reader.TryGetAttribute("href", out var href))
+        Console.WriteLine($"{reader.CurrentName.ToString()} -> {href}");
+    else if (reader.CurrentType == NodeType.Text)
+        Console.Write(reader.GetDecodedText());
+}
+
+// Lazily enumerate nodes from a stream; honours cancellation.
+await foreach (var node in HtmlParser.ParseAsync(stream, cancellationToken))
+{
+    if (node is Element { TagName: "a" } a) Console.WriteLine(a.Attributes.Get("href"));
 }
 ```
 
-### 4) Fast selectors with an index (amortize cost for repeated queries)
+`ParseAsync` reads and parses the whole document first, then yields nodes lazily (yielding the thread every 1024 nodes): it is for interleaving and backpressure, not for lower memory.
+
+### Object pooling for parse loops
 
 ```csharp
-using var parser = new HtmlParser(html);
-var doc = parser.Parse();
-using var arena = new ArenaAllocator();
-var index = new DocumentIndex(doc, arena);
-
-// Very fast queries when index is present
-var results = doc.QuerySelectorAll("a[href], div, .class-name, #search", index);
+foreach (var html in pages)
+{
+    using var parser = new HtmlParser(html, enableNodePooling: true);
+    var doc = parser.Parse();
+    Process(doc);            // the tree must NOT be used after the parser is disposed
+}
 ```
 
----
+Pooling is off by default because disposal hands the node objects to a later parse.
 
-## Installation
+### SVG, MathML and templates
 
-During development, reference the project directly:
+```csharp
+var path = document.QuerySelector("svg path");
+Console.WriteLine(path!.Namespace);                                            // Svg
+Console.WriteLine(document.QuerySelector("svg")!.Attributes.Get("viewBox"));   // case preserved
+
+var template = document.QuerySelector("template")!;
+Console.WriteLine(template.IsTemplate);            // true
+var inside = template.QuerySelectorAll("li");      // template content is reachable from the template itself
+```
+
+## Supported CSS selectors
+
+| Kind | Supported |
+|---|---|
+| Simple | type, universal `*`, `#id`, `.class` |
+| Attributes | `[attr]`, `[attr=val]`, `[attr~=val]`, `[attr\|=val]`, `[attr^=val]`, `[attr$=val]`, `[attr*=val]`, `[attr!=val]`, and the case-insensitive flag `[attr=val i]` |
+| Combinators | descendant (space), `>`, `+`, `~` |
+| Lists | `a, b, c` |
+| Structural pseudo-classes | `:first-child`, `:last-child`, `:only-child`, `:nth-child(an+b)`, `:nth-child(an+b of S)`, `:nth-last-child(an+b [of S])`, `:first-of-type`, `:last-of-type`, `:only-of-type`, `:nth-of-type(an+b)`, `:nth-last-of-type(an+b)`, `:empty`, `:root`, `:scope` |
+| Logical | `:not(a, b)`, `:is(a, b)`, `:where(a, b)` (also `:matches()`), and relational `:has(> a, + b, ~ c, d e)` |
+| Form state | `:checked`, `:disabled`, `:enabled` (including disabled fieldsets and optgroups), `:required`, `:optional`, `:read-only`, `:read-write`, `:placeholder-shown` |
+| Links | `:link`, `:any-link` |
+| Text (extension) | `:contains("text")`: elements whose text contains the string, case-sensitive, as in jQuery |
+| Escapes | CSS escapes in names: `.md\:flex`, `.w-1\/2`, `#\31 23` |
+
+A pseudo-class the engine does not implement (`:hover`, `:focus`, …) matches **nothing**; it never silently matches everything. Tag-name matching is case-insensitive. Form-state pseudo-classes read the markup (there is no live form state), so `:checked` means "has the `checked` attribute". `:has()` scans the subtree for every element it is tested on, so put a cheap compound in front of it (`li:has(a)` rather than `:has(a)`) on big documents.
+
+## How the DOM behaves
+
+The tree follows the HTML standard closely, with a few deliberate choices:
+
+- **Implied structure.** `<p>x</p>` becomes `html > head + body > p`, exactly as in a browser, so `QuerySelector("body")` always works.
+- **Whitespace.** Text is collapsed, and trimmed at block boundaries. One space is kept between inline elements, so `Hello <b>world</b>` reads `Hello world`. `pre`, `listing`, `textarea`, `script` and `style` are left verbatim.
+- **Templates are inert.** As in a browser, `<template>` content is skipped by document-level queries, by `DocumentIndex` and by an ancestor's `TextContent`. Query the template element itself, or read its `InnerHtml`, to reach it.
+- **Comments and doctypes** hold only their data or name, not the `<!--` / `<!DOCTYPE` delimiters.
+- **Truncated markup.** A tag still open at end of input is dropped, as browsers do, instead of swallowing the rest of the document.
+- **Untrusted input is a supported case.** Deep nesting, thousands of distinct tag names, and huge attribute values are covered by regression tests.
+
+## Performance
+
+Measured with the suite in `NkkinParser.Benchmarks/` on **synthetic generated documents**, not real-world pages. Every competitor does equivalent work inside each timed method (parse cost is excluded from selector timings for all libraries). Reproduce with:
 
 ```bash
-dotnet add <your-project>.csproj reference ./NkkinParser/NkkinParser.csproj
+dotnet run -c Release --project NkkinParser.Benchmarks/NkkinParser.Benchmarks.csproj -- --filter "*ParsingBenchmark*"
+# also: *SelectorBenchmark*  *StreamingBenchmark*  *AttributeParsingBenchmark*
 ```
 
-Future: `dotnet add package NkkinParser` (NuGet) — planned.
+The figures are typical of 3–4 short runs (`--job short`, N=3) on an Intel Core i3-8100 (4 cores), .NET 10, AngleSharp 1.8.2 and HtmlAgilityPack 1.13.0. Run-to-run variation is roughly ±10%, so **compare the ratios, not the absolute times**, and re-run with the default job for tighter confidence intervals.
 
-Requirements: .NET 10 SDK. SIMD support (AVX2/AVX-512) improves throughput but is not required.
+**Parsing** (`ParsingBenchmark`: three documents of ~10 KB / 100 KB / 1 MB per operation):
 
----
+| Method | Mean | Allocated |
+|---|---:|---:|
+| AngleSharp – parse only | 110 ms | 40.2 MB |
+| HtmlAgilityPack – parse only | 134 ms | 78.7 MB |
+| **NkkinParser – parse only** | **41 ms** | **20.7 MB** |
+| AngleSharp – parse + traverse | 125 ms | 42.3 MB |
+| HtmlAgilityPack – parse + traverse | 146 ms | 78.7 MB |
+| **NkkinParser – parse + traverse** | **39 ms** | **20.7 MB** |
+| AngleSharp – parse + serialize | 240 ms | 60.3 MB |
+| HtmlAgilityPack – parse + serialize | 200 ms | 101.9 MB |
+| **NkkinParser – parse + serialize** | **50 ms** | **25–33 MB** |
 
-## Build & run benchmarks
+**CSS selectors** (`SelectorBenchmark`: `"a[href], div, span.class-name, #search"` on a pre-parsed 5,000-element document, 6,002 matches):
 
-1. Build in Release mode:
+| Method | Mean | Allocated |
+|---|---:|---:|
+| AngleSharp | 0.70 ms | 128 KB |
+| **NkkinParser** (with `DocumentIndex`) | **0.36 ms** | **51 KB** |
+| HtmlAgilityPack (XPath) | 312 ms | 4,977 KB |
+
+**Streaming** (`StreamingBenchmark`: a 10,000-element document):
+
+| Method | Mean | Allocated |
+|---|---:|---:|
+| NkkinParser – sync `Parse` | 17 ms | 10.4 MB |
+| NkkinParser – async `ParseAsync` | 21 ms | 14.4 MB |
+
+Notes on the numbers:
+
+- **Allocation figures can be unreliable in BenchmarkDotNet on this suite.** In some runs it reported 92 MB, 245 MB, or nothing for rows whose GC counts were unchanged. Every allocation figure above was confirmed with `GC.GetAllocatedBytesForCurrentThread`. Parse + serialize varies between about 25 MB and 33 MB depending on how warm the shared `ArrayPool` is.
+- **The selector benchmark once looked 2,000,000× faster than AngleSharp** because comma-separated selector lists were not parsed as lists and the query matched almost nothing. That bug is fixed, and `SelectorCountTests` now asserts the benchmark query returns the expected 6,002 matches.
+- On a **real-page corpus** (28 pages, from 0.5 KB to 800 KB) one cold pass takes about 0.25–0.43 s versus 0.85–2.2 s for AngleSharp. It is a single pass, so treat it as indicative.
+- `ParseAsync` is not a low-latency or low-allocation path; use it for interleaving and backpressure.
+
+## How it is verified
+
+| Check | Result | Run it |
+|---|---|---|
+| **Unit and regression tests** (tokenizer, tree construction, selectors, entities, encodings, streaming, DOM editing) | 395 test cases | `dotnet test -c Release` |
+| **html5lib tree-construction cases** (from web-platform-tests) | ~94% of 957 applicable cases (896 at 3.1.0, 846 at 3.0.0); fragment cases 115 of 125 (92%) | `scripts/fetch-html5lib.sh <dir>`, then `HTML5LIB_DIR=<dir> dotnet test`. CI enforces floors of 92% (documents) and 90% (fragments). |
+| **Real pages vs AngleSharp** | 28 pages: identical body text, identical results for 840 selector checks, tree links intact, serialize→reparse stable | `tools/fetch-corpus.sh <dir>`, then `dotnet run -c Release --project tools/CorpusCheck -- <dir>` |
+| **Seeded fuzzing** | no hangs, exceptions or corrupt trees; serialize→reparse reaches a fixed point, except trees the standard itself builds with an `<a>` or `<nobr>` nested in another across a `<table>`, which no serializer can round-trip | runs in `dotnet test`; set `FUZZ_SEED` / `FUZZ_ITER` to fuzz harder |
+
+The conformance run compares tree structure only and normalises text whitespace, because collapsing whitespace is a deliberate difference. It skips `<frameset>`, `<plaintext>`, `<image>`, doctype public/system identifiers and scripting-enabled variants.
+
+## Limitations
+
+- **Not a full browser engine.** No scripting, no CSS cascade, no layout. `<frameset>` and `<plaintext>` are not modelled.
+- **A few deep corner cases** (a `<dt>` nested in an `<a>` inside a `<nobr>`, a `<form>` directly inside a table, `<select>` inside tables) do not match the standard.
+- **CSS coverage** is the selector set listed above: no user-action pseudo-classes (`:hover`, `:focus`), no pseudo-elements, no namespace prefixes, and form state comes from attributes only.
+- **Pooling contract.** With `enableNodePooling: true`, do not read the tree after disposing the parser.
+
+## Development
 
 ```bash
 dotnet build -c Release
+dotnet test  -c Release
 ```
 
-2. Run all benchmarks (BenchmarkDotNet will generate artifacts in `BenchmarkDotNet.Artifacts/results`):
+Always build, test and benchmark in `Release`: the vectorized and allocation-sensitive paths are meaningless in `Debug`.
 
-```bash
-dotnet run -c Release --project NkkinParser.Benchmarks/NkkinParser.Benchmarks.csproj -- *
-```
+| Path | Contents |
+|---|---|
+| `NkkinParser/` | the library |
+| `NkkinParser.Tests/` | xUnit tests, the fuzz test and the opt-in html5lib run |
+| `NkkinParser.Benchmarks/` | BenchmarkDotNet suite vs AngleSharp and HtmlAgilityPack |
+| `tools/CorpusCheck/` | real-page comparison against AngleSharp (not in the solution) |
+| `scripts/`, `tools/fetch-corpus.sh` | data download helpers for the conformance and corpus checks |
+| `NkkinParser.EnhancedDemo/` | standalone demos (not in the solution) |
 
-3. Run a specific benchmark (example: SelectorBenchmark):
-
-```bash
-dotnet run -c Release --project NkkinParser.Benchmarks/NkkinParser.Benchmarks.csproj -- --filter *SelectorBenchmark*
-```
-
-Benchmark artifacts (CSV/HTML/MD) are written to `BenchmarkDotNet.Artifacts/results`.
-
----
-
-## Roadmap
-
-1. True incremental streaming tokenizer (support partial input/chunked tokenization)
-2. Zero-string DOM mode (views over arena buffers to eliminate string allocation for node text)
-3. SIMD-enhanced entity decode kernels
-4. NuGet package publication + CI/CD
-5. More compiled selector optimizations (parallel evaluation, richer indices)
-
----
-
-## Contributing
-
-Contributions are welcome — bugfixes, performance microbenchmarks, tests, docs, and feature PRs. Please:
-
-1. Fork the repository and create a branch
-2. Run `dotnet build` and `dotnet test`
-3. Add benchmarks for performance changes
-4. Open a PR with before/after data and a clear description
-
-Be respectful and include reproducible evidence for performance claims.
-
----
+See [CHANGELOG.md](CHANGELOG.md) for what changed between versions.
 
 ## License
 
-`NkkinParser` is MIT licensed — see the `LICENSE` file.
-
----
-
-If you value speed and efficiency in .NET parsing, star this repo and contribute — together we can make .NET parsing fast again. ⭐
+MIT.

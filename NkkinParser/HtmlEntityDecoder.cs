@@ -1,157 +1,54 @@
-using System;
 using System.Buffers;
-using System.Collections.Generic;
+using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
 using System.Runtime.Intrinsics;
-using System.Runtime.InteropServices;
-using System.Numerics;
+using System.Runtime.Intrinsics.X86;
 
 namespace NkkinParser;
 
-public static unsafe class HtmlEntityDecoder
+/// <summary>
+/// Decodes HTML character references (named, decimal and hex) in text and attribute values,
+/// following the WHATWG "character reference state" rules.
+/// </summary>
+public static class HtmlEntityDecoder
 {
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static string Decode(ReadOnlySpan<char> input)
+    // Decoded text is never longer than the reference it replaces, so an input-sized buffer always fits.
+    private const int StackBufferChars = 512;
+
+    private static readonly FrozenDictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> Names =
+        HtmlEntityTable.Map.GetAlternateLookup<ReadOnlySpan<char>>();
+
+    // Replacement for the C1 control range 0x80-0x9F, which numeric references map to windows-1252.
+    private static readonly char[] C1 =
     {
-        if (input.IsEmpty) return string.Empty;
+        '€', '\u0081', '‚', 'ƒ', '„', '…', '†', '‡',
+        'ˆ', '‰', 'Š', '‹', 'Œ', '\u008D', 'Ž', '\u008F',
+        '\u0090', '‘', '’', '“', '”', '•', '–', '—',
+        '˜', '™', 'š', '›', 'œ', '\u009D', 'ž', 'Ÿ',
+    };
 
-        int firstAmp = IndexOfCharSimd(input, '&');
-        // fallback to non-SIMD if not found by SIMD helper
-        if (firstAmp == -1)
-            firstAmp = input.IndexOf('&');
-        if (firstAmp == -1) return input.ToString();
+    /// <summary>Decodes all character references in <paramref name="input"/> as they appear in text, returning the input unchanged when it contains none.</summary>
+    public static string Decode(ReadOnlySpan<char> input) => Decode(input, inAttribute: false);
 
-        return DecodeComplex(input, firstAmp);
-    }
-
-    private static string DecodeComplex(ReadOnlySpan<char> input, int firstAmp)
+    /// <summary>Decodes all character references in <paramref name="input"/>.</summary>
+    /// <param name="input">The text to decode.</param>
+    /// <param name="inAttribute">
+    /// True for an attribute value: a named reference without a trailing semicolon is then left
+    /// as-is when followed by <c>=</c> or an alphanumeric, so <c>?a=1&amp;copy=2</c> survives.
+    /// </param>
+    public static string Decode(ReadOnlySpan<char> input, bool inAttribute)
     {
-        int length = input.Length;
+        int firstAmp = input.IndexOf('&');
+        if (firstAmp < 0) return input.ToString();
+
         char[]? rented = null;
-        Span<char> buffer = length <= 1024 ? stackalloc char[1024] : (rented = ArrayPool<char>.Shared.Rent(length));
-
+        Span<char> buffer = input.Length <= StackBufferChars
+            ? stackalloc char[StackBufferChars]
+            : (rented = ArrayPool<char>.Shared.Rent(input.Length));
         try
         {
-            int destIdx = 0;
-            // Copy everything before first ampersand
-            for (int j = 0; j < firstAmp; j++) buffer[destIdx++] = input[j];
-
-            fixed (char* ptr = input)
-            {
-                int i = firstAmp;
-                while (i < length)
-                {
-                    if (ptr[i] == '&')
-                    {
-                        int entityStart = i;
-                        i++; // Skip &
-                        
-                        // Handle Numeric Entities
-                        if (i < length && ptr[i] == '#')
-                        {
-                            i++; // Skip #
-                            if (i < length && (ptr[i] == 'x' || ptr[i] == 'X'))
-                            {
-                                i++; // Skip x
-                                int hexStart = i;
-                                while (i < length && IsHexDigit(ptr[i])) i++;
-                                
-                                if (i > hexStart)
-                                {
-                                    if (uint.TryParse(input.Slice(hexStart, i - hexStart), System.Globalization.NumberStyles.HexNumber, null, out uint val))
-                                    {
-                                        buffer[destIdx++] = (char)val;
-                                        if (i < length && ptr[i] == ';') i++;
-                                        continue;
-                                    }
-                                }
-                                // Fallback
-                                buffer[destIdx++] = '&';
-                                buffer[destIdx++] = '#';
-                                buffer[destIdx++] = input[hexStart - 1]; // x or X
-                                i = hexStart;
-                            }
-                            else
-                            {
-                                int decStart = i;
-                                while (i < length && char.IsDigit(ptr[i])) i++;
-                                
-                                if (i > decStart)
-                                {
-                                    if (uint.TryParse(input.Slice(decStart, i - decStart), out uint val))
-                                    {
-                                        buffer[destIdx++] = (char)val;
-                                        if (i < length && ptr[i] == ';') i++;
-                                        continue;
-                                    }
-                                }
-                                // Fallback
-                                buffer[destIdx++] = '&';
-                                buffer[destIdx++] = '#';
-                                i = decStart;
-                            }
-                        }
-                        else
-                        {
-                            // Handle Named Entities
-                            int nameStart = i;
-                            // Entities can contain digits (e.g., &frac12;)
-                            while (i < length && char.IsLetterOrDigit(ptr[i])) i++;
-                            
-                            if (i > nameStart)
-                            {
-                                ReadOnlySpan<char> name = input.Slice(nameStart, i - nameStart);
-                                bool hasSemicolon = (i < length && ptr[i] == ';');
-                                
-                                string decoded = DecodeNamedEntity(name, hasSemicolon);
-                                if (decoded != null)
-                                {
-                                    for (int j = 0; j < decoded.Length; j++) buffer[destIdx++] = decoded[j];
-                                    if (hasSemicolon) i++;
-                                    continue;
-                                }
-                            }
-                            // Fallback
-                            buffer[destIdx++] = '&';
-                            i = nameStart;
-                        }
-                    }
-                    else
-                    {
-                            // SIMD find next '&' and copy chunks efficiently
-                            if (Vector256.IsHardwareAccelerated && (length - i) >= Vector256<ushort>.Count)
-                            {
-                                var vAmp = Vector256.Create((ushort)'&');
-                                while (i + Vector256<ushort>.Count <= length)
-                                {
-                                    var chunk = Vector256.Load((ushort*)(ptr + i));
-                                    var mask = Vector256.Equals(chunk, vAmp).ExtractMostSignificantBits();
-                                    if (mask != 0)
-                                    {
-                                        int count = BitOperations.TrailingZeroCount(mask);
-                                        for (int k = 0; k < count; k++) buffer[destIdx++] = ptr[i + k];
-                                        i += count;
-                                        goto FoundNext;
-                                    }
-                                    else
-                                    {
-                                        // copy entire vector
-                                        for (int k = 0; k < Vector256<ushort>.Count; k++) buffer[destIdx++] = ptr[i + k];
-                                        i += Vector256<ushort>.Count;
-                                    }
-                                }
-                            }
-
-                            while (i < length && ptr[i] != '&')
-                            {
-                                buffer[destIdx++] = ptr[i++];
-                            }
-                    }
-                FoundNext:;
-                }
-            }
-
-            return new string(buffer.Slice(0, destIdx));
+            int written = DecodeCore(input, buffer, inAttribute, firstAmp);
+            return new string(buffer.Slice(0, written));
         }
         finally
         {
@@ -159,307 +56,156 @@ public static unsafe class HtmlEntityDecoder
         }
     }
 
-    // Decode into provided destination span. Returns number of characters written.
-    // Caller must ensure dest.Length is sufficient (>= input.Length is a safe upper bound).
-    public static unsafe int DecodeIntoSpan(ReadOnlySpan<char> input, Span<char> dest)
+    /// <summary>Decodes <paramref name="input"/> (text rules) into <paramref name="destination"/> and returns the number of chars written; the destination must be at least as long as the input.</summary>
+    public static int DecodeIntoSpan(ReadOnlySpan<char> input, Span<char> destination)
     {
-        if (input.IsEmpty) return 0;
+        if (destination.Length < input.Length)
+            throw new ArgumentException("Destination must be at least as long as the input.", nameof(destination));
+        return DecodeCore(input, destination, inAttribute: false, input.IndexOf('&'));
+    }
 
-        int firstAmp = IndexOfCharSimd(input, '&');
-        if (firstAmp == -1)
+    /// <summary>Decodes an attribute value (see <see cref="Decode(ReadOnlySpan{char}, bool)"/>).</summary>
+    public static string DecodeIntoPooled(ReadOnlySpan<char> input) => Decode(input, inAttribute: true);
+
+    private static int DecodeCore(ReadOnlySpan<char> input, Span<char> dest, bool inAttribute, int firstAmp)
+    {
+        if (firstAmp < 0)
         {
             input.CopyTo(dest);
             return input.Length;
         }
 
-        int length = input.Length;
-        int destIdx = 0;
-
-        // Copy everything before first ampersand
-        for (int j = 0; j < firstAmp; j++) dest[destIdx++] = input[j];
-
-        fixed (char* ptr = input)
+        int w = 0, r = 0, amp = firstAmp;
+        while (true)
         {
-            int i = firstAmp;
-            while (i < length)
+            input.Slice(r, amp - r).CopyTo(dest.Slice(w));
+            w += amp - r;
+            r = amp;
+
+            int consumed = TryDecodeReference(input.Slice(r), inAttribute, dest.Slice(w), out int produced);
+            if (consumed == 0)
             {
-                if (ptr[i] == '&')
-                {
-                    i++; // Skip &
-                    if (i < length && ptr[i] == '#')
-                    {
-                        i++; // Skip #
-                        if (i < length && (ptr[i] == 'x' || ptr[i] == 'X'))
-                        {
-                            i++; // Skip x
-                            int hexStart = i;
-                            while (i < length && IsHexDigit(ptr[i])) i++;
-                            if (i > hexStart && uint.TryParse(input.Slice(hexStart, i - hexStart), System.Globalization.NumberStyles.HexNumber, null, out uint val))
-                            {
-                                dest[destIdx++] = (char)val;
-                                if (i < length && ptr[i] == ';') i++;
-                                continue;
-                            }
-                            // fallback
-                            dest[destIdx++] = '&'; dest[destIdx++] = '#'; dest[destIdx++] = input[hexStart - 1];
-                            i = hexStart;
-                        }
-                        else
-                        {
-                            int decStart = i;
-                            while (i < length && char.IsDigit(ptr[i])) i++;
-                            if (i > decStart && uint.TryParse(input.Slice(decStart, i - decStart), out uint val))
-                            {
-                                dest[destIdx++] = (char)val;
-                                if (i < length && ptr[i] == ';') i++;
-                                continue;
-                            }
-                            dest[destIdx++] = '&'; dest[destIdx++] = '#';
-                            i = decStart;
-                        }
-                    }
-                    else
-                    {
-                        int nameStart = i;
-                        while (i < length && char.IsLetterOrDigit(ptr[i])) i++;
-                        if (i > nameStart)
-                        {
-                            ReadOnlySpan<char> name = input.Slice(nameStart, i - nameStart);
-                            bool hasSemicolon = (i < length && ptr[i] == ';');
-                            string decoded = DecodeNamedEntity(name, hasSemicolon);
-                            if (decoded != null)
-                            {
-                                for (int j = 0; j < decoded.Length; j++) dest[destIdx++] = decoded[j];
-                                if (hasSemicolon) i++;
-                                continue;
-                            }
-                        }
-                        dest[destIdx++] = '&';
-                        i = nameStart;
-                    }
-                }
-                else
-                {
-                    // copy until next '&'
-                    int next = IndexOfCharSimd(input.Slice(i), '&');
-                    if (next == -1) next = length - i;
-                    input.Slice(i, next).CopyTo(dest.Slice(destIdx));
-                    destIdx += next;
-                    i += next;
-                }
+                dest[w++] = '&';
+                r++;
             }
-        }
-
-        return destIdx;
-    }
-
-    // Pooled decode API: decodes into a pooled buffer and returns the resulting string.
-    public static string DecodeIntoPooled(ReadOnlySpan<char> input)
-    {
-        if (input.IsEmpty) return string.Empty;
-
-        int firstAmp = IndexOfCharSimd(input, '&');
-        if (firstAmp == -1) return input.ToString();
-
-        int length = input.Length;
-        char[]? rented = null;
-        Span<char> buffer = length <= 1024 ? stackalloc char[1024] : (rented = ArrayPool<char>.Shared.Rent(length));
-
-        try
-        {
-            int destIdx = 0;
-            for (int j = 0; j < firstAmp; j++) buffer[destIdx++] = input[j];
-
-            fixed (char* ptr = input)
+            else
             {
-                int i = firstAmp;
-                while (i < length)
-                {
-                    if (ptr[i] == '&')
-                    {
-                        i++; // skip '&'
-                        if (i < length && ptr[i] == '#')
-                        {
-                            i++;
-                            if (i < length && (ptr[i] == 'x' || ptr[i] == 'X'))
-                            {
-                                i++;
-                                int hexStart = i;
-                                while (i < length && IsHexDigit(ptr[i])) i++;
-                                if (i > hexStart && uint.TryParse(input.Slice(hexStart, i - hexStart), System.Globalization.NumberStyles.HexNumber, null, out uint val))
-                                {
-                                    buffer[destIdx++] = (char)val;
-                                    if (i < length && ptr[i] == ';') i++;
-                                    continue;
-                                }
-                                buffer[destIdx++] = '&'; buffer[destIdx++] = '#'; buffer[destIdx++] = input[hexStart - 1];
-                                i = hexStart;
-                            }
-                            else
-                            {
-                                int decStart = i;
-                                while (i < length && char.IsDigit(ptr[i])) i++;
-                                if (i > decStart && uint.TryParse(input.Slice(decStart, i - decStart), out uint val))
-                                {
-                                    buffer[destIdx++] = (char)val;
-                                    if (i < length && ptr[i] == ';') i++;
-                                    continue;
-                                }
-                                buffer[destIdx++] = '&'; buffer[destIdx++] = '#';
-                                i = decStart;
-                            }
-                        }
-                        else
-                        {
-                            int nameStart = i;
-                            while (i < length && char.IsLetterOrDigit(ptr[i])) i++;
-                            if (i > nameStart)
-                            {
-                                ReadOnlySpan<char> name = input.Slice(nameStart, i - nameStart);
-                                bool hasSemicolon = (i < length && ptr[i] == ';');
-                                string decoded = DecodeNamedEntity(name, hasSemicolon);
-                                if (decoded != null)
-                                {
-                                    for (int k = 0; k < decoded.Length; k++) buffer[destIdx++] = decoded[k];
-                                    if (hasSemicolon) i++;
-                                    continue;
-                                }
-                            }
-                            buffer[destIdx++] = '&';
-                            i = nameStart;
-                        }
-                    }
-                    else
-                    {
-                        if (Vector256.IsHardwareAccelerated && (length - i) >= Vector256<ushort>.Count)
-                        {
-                            var vAmp = Vector256.Create((ushort)'&');
-                            while (i + Vector256<ushort>.Count <= length)
-                            {
-                                var chunk = Vector256.Load((ushort*)(ptr + i));
-                                var mask = Vector256.Equals(chunk, vAmp).ExtractMostSignificantBits();
-                                if (mask != 0)
-                                {
-                                    int count = BitOperations.TrailingZeroCount(mask);
-                                    for (int k = 0; k < count; k++) buffer[destIdx++] = ptr[i + k];
-                                    i += count;
-                                    goto FoundNextPooled;
-                                }
-                                else
-                                {
-                                    for (int k = 0; k < Vector256<ushort>.Count; k++) buffer[destIdx++] = ptr[i + k];
-                                    i += Vector256<ushort>.Count;
-                                }
-                            }
-                        }
-                        while (i < length && ptr[i] != '&') buffer[destIdx++] = ptr[i++];
-                    }
-                FoundNextPooled:;
-                }
+                w += produced;
+                r += consumed;
             }
 
-            return new string(buffer.Slice(0, destIdx));
-        }
-        finally
-        {
-            if (rented != null) ArrayPool<char>.Shared.Return(rented);
+            int rel = input.Slice(r).IndexOf('&');
+            if (rel < 0)
+            {
+                input.Slice(r).CopyTo(dest.Slice(w));
+                return w + input.Length - r;
+            }
+            amp = r + rel;
         }
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe int IndexOfCharSimd(ReadOnlySpan<char> span, char ch)
+    // `s` starts at an ampersand. Returns the number of input chars consumed (0 = not a reference).
+    private static int TryDecodeReference(ReadOnlySpan<char> s, bool inAttribute, Span<char> dest, out int produced)
     {
-        if (span.IsEmpty) return -1;
-
-        fixed (char* ptr = span)
-        {
-            int length = span.Length;
-            int i = 0;
-
-            if (Vector512.IsHardwareAccelerated && length >= Vector512<ushort>.Count)
-            {
-                var vCh = Vector512.Create((ushort)ch);
-                while (i + Vector512<ushort>.Count <= length)
-                {
-                    var chunk = Vector512.Load((ushort*)(ptr + i));
-                    var mask = Vector512.Equals(chunk, vCh).ExtractMostSignificantBits();
-                    if (mask != 0)
-                    {
-                        return i + BitOperations.TrailingZeroCount(mask);
-                    }
-                    i += Vector512<ushort>.Count;
-                }
-            }
-
-            if (Vector256.IsHardwareAccelerated && length >= Vector256<ushort>.Count)
-            {
-                var vCh = Vector256.Create((ushort)ch);
-                while (i + Vector256<ushort>.Count <= length)
-                {
-                    var chunk = Vector256.Load((ushort*)(ptr + i));
-                    var mask = Vector256.Equals(chunk, vCh).ExtractMostSignificantBits();
-                    if (mask != 0)
-                    {
-                        return i + BitOperations.TrailingZeroCount(mask);
-                    }
-                    i += Vector256<ushort>.Count;
-                }
-            }
-
-            for (; i < length; i++) if (ptr[i] == ch) return i;
-        }
-
-        return -1;
+        produced = 0;
+        if (s.Length < 2) return 0;
+        return s[1] == '#' ? TryDecodeNumeric(s, dest, out produced) : TryDecodeNamed(s, inAttribute, dest, out produced);
     }
 
-    private static string DecodeNamedEntity(ReadOnlySpan<char> name, bool hasSemicolon)
+    private static int TryDecodeNumeric(ReadOnlySpan<char> s, Span<char> dest, out int produced)
     {
-        // Strict matching for entities with semicolon
-        if (hasSemicolon)
+        produced = 0;
+        int i = 2;
+        bool hex = i < s.Length && (s[i] == 'x' || s[i] == 'X');
+        if (hex) i++;
+
+        int digitsStart = i;
+        uint value = 0;
+        bool overflow = false;
+        for (; i < s.Length; i++)
         {
-            switch (name.Length)
+            int d = HexValue(s[i]);
+            if (d < 0 || (!hex && d > 9)) break;
+            if (!overflow)
             {
-                case 2:
-                    if (name.Equals("lt", StringComparison.Ordinal)) return "<";
-                    if (name.Equals("gt", StringComparison.Ordinal)) return ">";
-                    break;
-                case 3:
-                    if (name.Equals("amp", StringComparison.Ordinal)) return "&";
-                    if (name.Equals("deg", StringComparison.Ordinal)) return "°";
-                    if (name.Equals("reg", StringComparison.Ordinal)) return "®";
-                    if (name.Equals("sup", StringComparison.Ordinal)) return "¹"; // This is actually &sup1; but let's be careful
-                    break;
-                case 4:
-                    if (name.Equals("quot", StringComparison.Ordinal)) return "\"";
-                    if (name.Equals("apos", StringComparison.Ordinal)) return "'";
-                    if (name.Equals("nbsp", StringComparison.Ordinal)) return "\u00A0";
-                    if (name.Equals("copy", StringComparison.Ordinal)) return "©";
-                    if (name.Equals("euro", StringComparison.Ordinal)) return "€";
-                    break;
-                case 5:
-                    if (name.Equals("trade", StringComparison.Ordinal)) return "™";
-                    if (name.Equals("mdash", StringComparison.Ordinal)) return "—";
-                    if (name.Equals("ndash", StringComparison.Ordinal)) return "–";
-                    break;
-                case 6:
-                    if (name.Equals("frac12", StringComparison.Ordinal)) return "½";
-                    if (name.Equals("frac14", StringComparison.Ordinal)) return "¼";
-                    if (name.Equals("frac34", StringComparison.Ordinal)) return "¾";
-                    break;
+                value = value * (hex ? 16u : 10u) + (uint)d;
+                if (value > 0x10FFFF) overflow = true;
             }
+        }
+        if (i == digitsStart) return 0;
+        if (i < s.Length && s[i] == ';') i++;
+
+        if (overflow || value == 0 || (value >= 0xD800 && value <= 0xDFFF)) value = 0xFFFD;
+        else if (value >= 0x80 && value <= 0x9F) value = C1[value - 0x80];
+
+        if (value > 0xFFFF)
+        {
+            uint v = value - 0x10000;
+            dest[0] = (char)(0xD800 + (v >> 10));
+            dest[1] = (char)(0xDC00 + (v & 0x3FF));
+            produced = 2;
         }
         else
         {
-            // Legacy support for entities without semicolon (only in certain contexts, but we'll do common ones)
-            if (name.Equals("amp", StringComparison.Ordinal)) return "&";
-            if (name.Equals("lt", StringComparison.Ordinal)) return "<";
-            if (name.Equals("gt", StringComparison.Ordinal)) return ">";
-            if (name.Equals("quot", StringComparison.Ordinal)) return "\"";
-            if (name.Equals("copy", StringComparison.Ordinal)) return "©";
+            dest[0] = (char)value;
+            produced = 1;
         }
-
-        return null;
+        return i;
     }
 
-    private static bool IsHexDigit(char c) => (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    private static int TryDecodeNamed(ReadOnlySpan<char> s, bool inAttribute, Span<char> dest, out int produced)
+    {
+        produced = 0;
+        int limit = Math.Min(s.Length, HtmlEntityTable.MaxNameLength + 1);
+        int i = 1;
+        while (i < limit && char.IsAsciiLetterOrDigit(s[i])) i++;
+        if (i == 1) return 0;
+
+        // Exact match including the semicolon always wins.
+        if (i < s.Length && s[i] == ';' && Names.TryGetValue(s.Slice(1, i), out var withSemi))
+        {
+            withSemi.CopyTo(dest);
+            produced = withSemi.Length;
+            return i + 1;
+        }
+
+        // Otherwise the longest legacy name (valid without a semicolon) that prefixes the run.
+        for (int len = Math.Min(i - 1, HtmlEntityTable.MaxLegacyNameLength); len >= 2; len--)
+        {
+            if (!Names.TryGetValue(s.Slice(1, len), out var legacy)) continue;
+            int end = 1 + len;
+            if (inAttribute && end < s.Length && (s[end] == '=' || char.IsAsciiLetterOrDigit(s[end]))) return 0;
+            legacy.CopyTo(dest);
+            produced = legacy.Length;
+            return end;
+        }
+        return 0;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int HexValue(char c) =>
+        c >= '0' && c <= '9' ? c - '0' :
+        c >= 'a' && c <= 'f' ? c - 'a' + 10 :
+        c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+
+    /// <summary>
+    /// Fast path for decoding when the input is known to contain no entities.
+    /// Uses SIMD to quickly scan for '&amp;' characters.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static unsafe bool ContainsEntity(ReadOnlySpan<char> input)
+    {
+        if (Vector128.IsHardwareAccelerated && input.Length >= 16)
+        {
+            var amp = Vector128.Create((ushort)'&');
+            int i = 0;
+            for (; i + Vector128<ushort>.Count <= input.Length; i += Vector128<ushort>.Count)
+            {
+                var chunk = Vector128.Load((ushort*)Unsafe.AsPointer(in input[i]));
+                var mask = Vector128.Equals(chunk, amp).ExtractMostSignificantBits();
+                if (mask != 0) return true;
+            }
+        }
+        return input.IndexOf('&') >= 0;
+    }
 }

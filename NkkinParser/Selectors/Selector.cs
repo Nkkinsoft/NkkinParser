@@ -1,83 +1,122 @@
 ﻿namespace NkkinParser.Selectors;
 
-public class Selector
-{
-    public CompoundSelector Compound { get; }
-    public Combinator Combinator { get; }
-    public Selector? Next { get; }
+/// <summary>One compound selector plus its link (combinator and left-hand side) in a selector chain.</summary>
+public record class Selector(CompoundSelector Compound, Combinator Combinator = Combinator.Descendant, Selector? Next = null);
 
-    public Selector(CompoundSelector compound, Combinator combinator = Combinator.Descendant, Selector? next = null)
-    {
-        Compound = compound;
-        Combinator = combinator;
-        Next = next;
-    }
-}
-
+/// <summary>How an attribute selector compares values.</summary>
 public enum AttributeOperator : byte
 {
+    /// <summary>Attribute is present.</summary>
     Exists,
+    /// <summary>Exactly equal.</summary>
     Equals,
+    /// <summary>Not equal.</summary>
     NotEquals,
-    Contains,
+    /// <summary>Whitespace-separated word match (<c>~=</c>).</summary>
+    Includes,
+    /// <summary>Contains the value (<c>*=</c>).</summary>
+    Substring,
+    /// <summary>Alias of <see cref="Substring"/>.</summary>
+    Contains = Substring,
+    /// <summary>Starts with the value (<c>^=</c>).</summary>
     StartsWith,
-    EndsWith
+    /// <summary>Ends with the value (<c>$=</c>).</summary>
+    EndsWith,
+    /// <summary>Equal or followed by a hyphen (<c>|=</c>).</summary>
+    DashMatch
 }
 
-public readonly struct AttributeFilter
-{
-    public string Name { get; }
-    public string Value { get; }
-    public AttributeOperator Operator { get; }
+/// <summary>An attribute condition such as <c>[href^=http]</c>.</summary>
+public readonly record struct AttributeFilter(string Name, string Value, AttributeOperator Operator, bool CaseInsensitive = false);
 
-    public AttributeFilter(string name, string value, AttributeOperator op)
-    {
-        Name = name;
-        Value = value;
-        Operator = op;
-    }
-}
-
+/// <summary>The supported pseudo-classes.</summary>
 public enum PseudoClassType : byte
 {
+    /// <summary><c>:first-child</c>.</summary>
     FirstChild,
+    /// <summary><c>:last-child</c>.</summary>
     LastChild,
+    /// <summary><c>:nth-child()</c>.</summary>
     NthChild,
-    Not
+    /// <summary><c>:not()</c>.</summary>
+    Not,
+    /// <summary><c>:first-of-type</c>.</summary>
+    FirstOfType,
+    /// <summary><c>:last-of-type</c>.</summary>
+    LastOfType,
+    /// <summary><c>:nth-of-type()</c>.</summary>
+    NthOfType,
+    /// <summary><c>:nth-last-child()</c>.</summary>
+    NthLastChild,
+    /// <summary><c>:nth-last-of-type()</c>.</summary>
+    NthLastOfType,
+    /// <summary><c>:only-child</c>.</summary>
+    OnlyChild,
+    /// <summary><c>:only-of-type</c>.</summary>
+    OnlyOfType,
+    /// <summary><c>:empty</c>.</summary>
+    Empty,
+    /// <summary><c>:root</c>.</summary>
+    Root,
+    /// <summary>A pseudo-class this engine does not implement; it never matches.</summary>
+    Unsupported,
+    /// <summary><c>:is()</c>: matches any selector in the list.</summary>
+    Is,
+    /// <summary><c>:where()</c>: same matching as <c>:is()</c> (specificity is irrelevant here).</summary>
+    Where,
+    /// <summary><c>:has()</c>: some element related by the relative selector matches (<c>li:has(> a)</c>).</summary>
+    Has,
+    /// <summary><c>:scope</c>: the element a query is run on, or the root element for document queries.</summary>
+    Scope,
+    /// <summary><c>:checked</c>: a checked checkbox or radio button, or a selected option.</summary>
+    Checked,
+    /// <summary><c>:disabled</c>: a disabled form control (including controls inside a disabled fieldset).</summary>
+    Disabled,
+    /// <summary><c>:enabled</c>: a form control that is not disabled.</summary>
+    Enabled,
+    /// <summary><c>:required</c>: an input, select or textarea with the <c>required</c> attribute.</summary>
+    Required,
+    /// <summary><c>:optional</c>: an input, select or textarea without the <c>required</c> attribute.</summary>
+    Optional,
+    /// <summary><c>:link</c> / <c>:any-link</c>: an <c>a</c> or <c>area</c> element with an <c>href</c>.</summary>
+    AnyLink,
+    /// <summary><c>:read-only</c>: an element that is not user-editable.</summary>
+    ReadOnly,
+    /// <summary><c>:read-write</c>: an editable text field, textarea or <c>contenteditable</c> element.</summary>
+    ReadWrite,
+    /// <summary>Extension (as in jQuery): <c>:contains("text")</c> matches elements whose text contains the argument (case-sensitive).</summary>
+    Contains,
+    /// <summary><c>:placeholder-shown</c>: an input or textarea with a <c>placeholder</c> and an empty value.</summary>
+    PlaceholderShown
 }
 
-public readonly struct PseudoClassFilter
+/// <summary>A pseudo-class condition such as <c>:nth-child(2n+1)</c>.</summary>
+public readonly record struct PseudoClassFilter(
+    PseudoClassType Type,
+    string Argument = "",
+    Selector? InnerSelector = null,
+    int NthA = 0,
+    int NthB = int.MinValue,
+    Selector[]? InnerSelectors = null)
 {
-    public PseudoClassType Type { get; }
-    public string Argument { get; } // For :nth-child(n) or :not(selector)
-    public Selector? InnerSelector { get; } // For :not(selector)
-
-    public PseudoClassFilter(PseudoClassType type, string argument = "", Selector? inner = null)
-    {
-        Type = type;
-        Argument = argument;
-        InnerSelector = inner;
-    }
+    /// <summary>
+    /// Every branch of the selector-list argument of <c>:not()</c>, <c>:is()</c>, <c>:where()</c> and
+    /// <c>:has()</c>, and the <c>of S</c> filter of <c>:nth-child(An+B of S)</c>. For <c>:has()</c> each
+    /// branch is anchored at <c>:scope</c> (<c>:has(> a)</c> is stored as <c>:scope > a</c>).
+    /// </summary>
+    public Selector[]? InnerSelectors { get; init; } = InnerSelectors ?? (InnerSelector is null ? null : [InnerSelector]);
 }
 
-public readonly struct CompoundSelector
+/// <summary>A tag/id/class/attribute/pseudo-class group with no combinators.</summary>
+public readonly record struct CompoundSelector(
+    string TagName = "",
+    string Id = "",
+    string[] Classes = null!,
+    AttributeFilter[] Attributes = null!,
+    PseudoClassFilter[] PseudoClasses = null!)
 {
-    public string TagName { get; }
-    public string Id { get; }
-    public string[] Classes { get; }
-    public AttributeFilter[] Attributes { get; }
-    public PseudoClassFilter[] PseudoClasses { get; }
-    public ulong ClassBloom { get; }
-
-    public CompoundSelector(string tagName, string id, string[] classes, AttributeFilter[]? attributes = null, PseudoClassFilter[]? pseudoClasses = null)
-    {
-        TagName = tagName ?? string.Empty;
-        Id = id ?? string.Empty;
-        Classes = classes ?? System.Array.Empty<string>();
-        Attributes = attributes ?? System.Array.Empty<AttributeFilter>();
-        PseudoClasses = pseudoClasses ?? System.Array.Empty<PseudoClassFilter>();
-        ClassBloom = ComputeBloom(Classes);
-    }
+    /// <summary>A bloom-filter mask of the required classes for fast rejection.</summary>
+    public ulong ClassBloom { get; } = ComputeBloom(Classes ?? []);
 
     private static ulong ComputeBloom(string[] classes)
     {
@@ -92,4 +131,15 @@ public readonly struct CompoundSelector
     }
 }
 
-public enum Combinator : byte { Descendant, Child, NextSibling, SubsequentSibling }
+/// <summary>How a compound selector relates to the next one in the chain.</summary>
+public enum Combinator : byte
+{
+    /// <summary>Whitespace: any descendant.</summary>
+    Descendant,
+    /// <summary>The <c>></c> combinator: direct child.</summary>
+    Child,
+    /// <summary>The <c>+</c> combinator: adjacent sibling.</summary>
+    NextSibling,
+    /// <summary>The <c>~</c> combinator: any later sibling.</summary>
+    SubsequentSibling
+}

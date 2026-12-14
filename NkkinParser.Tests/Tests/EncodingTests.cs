@@ -1,8 +1,5 @@
+﻿using System.Text;
 using Xunit;
-using NkkinParser;
-using System.Text;
-using System.Collections.Generic;
-using System.Linq;
 
 namespace NkkinParser.Tests;
 
@@ -22,7 +19,7 @@ public class EncodingTests
         var doc = parser.Parse();
         // Standard parser wraps in <html>
         Assert.Equal("html", doc.DocumentElement?.TagName);
-        Assert.Equal("div", (doc.DocumentElement?.FirstChild as Element)?.TagName);
+        Assert.Equal("div", (doc.QuerySelector("body")?.FirstChild as Element)?.TagName);
     }
 
     [Fact]
@@ -34,7 +31,7 @@ public class EncodingTests
         Assert.Equal(Encoding.Unicode.WebName, parser.DetectedEncoding?.WebName);
         var doc = parser.Parse();
         Assert.Equal("html", doc.DocumentElement?.TagName);
-        Assert.Equal("div", (doc.DocumentElement?.FirstChild as Element)?.TagName);
+        Assert.Equal("div", (doc.QuerySelector("body")?.FirstChild as Element)?.TagName);
     }
 
     [Fact]
@@ -52,10 +49,10 @@ public class EncodingTests
         var html = "<html><head><meta charset=\"windows-1252\"></head><body>été</body></html>";
         var encoding1252 = Encoding.GetEncoding("Windows-1252");
         var bytes = encoding1252.GetBytes(html);
-        
+
         using var parser = new HtmlParser(bytes);
         Assert.Equal(encoding1252.WebName, parser.DetectedEncoding?.WebName);
-        
+
         var doc = parser.Parse();
         Assert.Contains("été", doc.DocumentElement?.TextContent);
     }
@@ -66,7 +63,19 @@ public class EncodingTests
         var html = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\"></head></html>";
         var bytes = Encoding.ASCII.GetBytes(html);
         using var parser = new HtmlParser(bytes);
-        Assert.Equal(Encoding.GetEncoding("iso-8859-1").WebName, parser.DetectedEncoding?.WebName);
+        // WHATWG: the iso-8859-1 label is windows-1252.
+        Assert.Equal(1252, parser.DetectedEncoding?.CodePage);
+    }
+
+    [Theory]
+    [InlineData("<metadata charset=windows-1252>", 65001)]
+    [InlineData("<meta data-charset=windows-1252>", 65001)]
+    [InlineData("<meta data='>' charset=windows-1252>", 1252)]
+    [InlineData("<meta content='text/html; charset=windows-1252' http-equiv=content-type>", 1252)]
+    public void Detect_MetaCharset_ParsesActualMetaAttributes(string meta, int expectedCodePage)
+    {
+        byte[] bytes = [.. Encoding.ASCII.GetBytes(meta + "<p>"), 0xE9, .. Encoding.ASCII.GetBytes("</p>")];
+        Assert.Equal(expectedCodePage, EncodingDetector.Detect(bytes).CodePage);
     }
 }
 

@@ -1,10 +1,11 @@
 using BenchmarkDotNet.Attributes;
-using System.Threading.Tasks;
-using System.IO;
-using System.Linq;
 
 namespace NkkinParser.Benchmarks.Benchmarks;
 
+// Measures async streaming overhead vs. sync parsing. Both benchmarks touch each element's
+// TagName once (the sync path visits every node while walking to build the tree; the async
+// path's loop body previously did nothing, which understated its cost and made this an
+// unequal-work comparison rather than a measure of async overhead).
 [MemoryDiagnoser]
 public class StreamingBenchmark
 {
@@ -29,7 +30,7 @@ public class StreamingBenchmark
         using var ms = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(_htmlContent));
         await foreach (var node in NkkinParser.HtmlParser.ParseAsync(ms))
         {
-            // iterate to consume stream
+            Touch(node);
         }
     }
 
@@ -38,14 +39,19 @@ public class StreamingBenchmark
     {
         using var parser = new NkkinParser.HtmlParser(_htmlContent);
         var doc = parser.Parse();
-        // iterate nodes
         Traverse(doc.DocumentElement);
     }
 
-    private void Traverse(NkkinParser.Node? node)
+    private static void Traverse(NkkinParser.Node? node)
     {
         if (node == null) return;
+        Touch(node);
         for (var child = node.FirstChild; child != null; child = child.NextSibling)
             Traverse(child);
+    }
+
+    private static void Touch(NkkinParser.Node node)
+    {
+        if (node is NkkinParser.Element e) _ = e.TagName;
     }
 }
