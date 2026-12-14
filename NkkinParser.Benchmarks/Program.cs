@@ -17,6 +17,24 @@ public static class Program
                 return 0;
             }
 
+            if (args != null && args.Length > 0 && args[0] == "alloc")
+            {
+                RealPageReport.RunAllocations();
+                return 0;
+            }
+
+            if (args != null && args.Length > 1 && args[0] == "loop")
+            {
+                RealPageReport.Loop(args[1], args.Length > 2 ? double.Parse(args[2], System.Globalization.CultureInfo.InvariantCulture) : 10);
+                return 0;
+            }
+
+            if (args != null && args.Length > 0 && args[0] == "verify")
+            {
+                RealPageReport.Verify();
+                return 0;
+            }
+
             BenchmarkSwitcher.FromAssembly(typeof(ParsingBenchmark).Assembly).Run(args);
             return 0;
         }
@@ -27,4 +45,4 @@ public static class Program
             return 1;
         }
     }
-}
+}
