@@ -48,7 +48,8 @@ internal static class ForeignContent
     public static void AdjustAttributes(Element element)
     {
         var map = element.Namespace == ElementNamespace.Svg ? SvgAttributes : MathAttributes;
-        var attrs = element.Attributes;
+        var attrs = element.ReadAttributes;
+        if (attrs.Count == 0) return;
 
         bool needsWork = false;
         for (int i = 0; i < attrs.Count; i++)
@@ -79,7 +80,7 @@ internal static class ForeignContent
         if (e.Namespace == ElementNamespace.Svg) return e.TagName is "foreignObject" or "desc" or "title";
         if (e.Namespace == ElementNamespace.MathMl && e.TagName == "annotation-xml")
         {
-            return e.Attributes.TryGetSpan("encoding", out var enc) &&
+            return e.ReadAttributes.TryGetSpan("encoding", out var enc) &&
                    (enc.Equals("text/html", StringComparison.OrdinalIgnoreCase) ||
                     enc.Equals("application/xhtml+xml", StringComparison.OrdinalIgnoreCase));
         }

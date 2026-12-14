@@ -372,7 +372,7 @@ public sealed class Document : Node
         if (head is null) return null;
         var baseElement = FirstDescendant(head, "base", requireAttribute: "href");
         if (baseElement is null) return null;
-        var href = baseElement.Attributes.Get("href").Trim();
+        var href = baseElement.ReadAttributes.Get("href").Trim();
         if (Uri.TryCreate(href, UriKind.Absolute, out var absolute) && !IsUnixPathMisread(href, absolute)) return absolute;
         return BaseUri is not null && Uri.TryCreate(BaseUri, href, out var resolved) ? resolved : null;
     }
@@ -388,7 +388,7 @@ public sealed class Document : Node
     {
         foreach (var e in root.Descendants())
         {
-            if (e.TagName == tagName && e.Namespace == ElementNamespace.Html && (requireAttribute is null || e.Attributes.Contains(requireAttribute)))
+            if (e.TagName == tagName && e.Namespace == ElementNamespace.Html && (requireAttribute is null || e.ReadAttributes.Contains(requireAttribute)))
                 return e;
         }
         return null;
@@ -419,7 +419,14 @@ public sealed class Element : Node
     /// </summary>
     public bool IsTemplate => Namespace == ElementNamespace.Html && TagName == "template";
     /// <summary>The element's attributes.</summary>
-    public AttributeCollection Attributes { get; } = new();
+    public AttributeCollection Attributes =>
+        _attributes ?? Interlocked.CompareExchange(ref _attributes, new AttributeCollection(), null) ?? _attributes;
+
+    // Created on first use: about a third of the elements of a typical page have no attributes.
+    private AttributeCollection? _attributes;
+
+    // The attributes for reading only: never allocates, and must never be written to.
+    internal AttributeCollection ReadAttributes => _attributes ?? AttributeCollection.Empty;
 
     /// <summary>Creates an element.</summary>
     public Element() => NodeType = NodeType.Element;
@@ -442,14 +449,14 @@ public sealed class Element : Node
     /// <summary>The <c>id</c> attribute, or an empty string. Setting it adds or replaces the attribute.</summary>
     public string Id
     {
-        get => Attributes.Get("id");
+        get => ReadAttributes.Get("id");
         set => SetAttribute("id", value);
     }
 
     /// <summary>The raw <c>class</c> attribute, or an empty string. Setting it adds or replaces the attribute.</summary>
     public string ClassName
     {
-        get => Attributes.Get("class");
+        get => ReadAttributes.Get("class");
         set => SetAttribute("class", value);
     }
 
@@ -458,7 +465,7 @@ public sealed class Element : Node
     {
         get
         {
-            if (!Attributes.TryGetSpan("class", out var value) || value.IsEmpty) return [];
+            if (!ReadAttributes.TryGetSpan("class", out var value) || value.IsEmpty) return [];
             var parts = HtmlUtils.SplitClassList(value.ToString());
             return parts.Length < 2 ? parts : parts.Distinct(StringComparer.Ordinal).ToArray();
         }
@@ -466,7 +473,7 @@ public sealed class Element : Node
 
     /// <summary>True if the <c>class</c> attribute contains <paramref name="className"/> (case-insensitive, like the selector engine).</summary>
     public bool HasClass(string className) =>
-        Attributes.TryGetSpan("class", out var value) && HtmlUtils.ClassListContains(value, className, StringComparison.OrdinalIgnoreCase);
+        ReadAttributes.TryGetSpan("class", out var value) && HtmlUtils.ClassListContains(value, className, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Adds <paramref name="className"/> to the <c>class</c> attribute if it is not there yet.</summary>
     public void AddClass(string className)
@@ -486,10 +493,10 @@ public sealed class Element : Node
     }
 
     /// <summary>The value of attribute <paramref name="name"/> (case-insensitive), or null if it is absent.</summary>
-    public string? GetAttribute(string name) => Attributes.TryGetValue(name, out var value) ? value : null;
+    public string? GetAttribute(string name) => ReadAttributes.TryGetValue(name, out var value) ? value : null;
 
     /// <summary>True if the element has attribute <paramref name="name"/> (case-insensitive).</summary>
-    public bool HasAttribute(string name) => Attributes.Contains(name);
+    public bool HasAttribute(string name) => ReadAttributes.Contains(name);
 
     /// <summary>Adds or replaces an attribute. HTML attribute names are stored lower-cased, as the parser does.</summary>
     public void SetAttribute(string name, string? value)
@@ -499,7 +506,7 @@ public sealed class Element : Node
     }
 
     /// <summary>Removes attribute <paramref name="name"/>; returns false if it was absent.</summary>
-    public bool RemoveAttribute(string name) => Attributes.Remove(name);
+    public bool RemoveAttribute(string name) => _attributes?.Remove(name) ?? false;
 
     /// <summary>The child elements, in order (text and comments skipped).</summary>
     public IEnumerable<Element> Children
@@ -618,8 +625,9 @@ public sealed class Element : Node
     private protected override Node CloneSelf()
     {
         var copy = new Element { TagName = TagName, Namespace = Namespace };
-        for (int i = 0; i < Attributes.Count; i++)
-            copy.Attributes.Add(Attributes.GetNameAt(i), Attributes.GetValueSpanAt(i));
+        var source = ReadAttributes;
+        for (int i = 0; i < source.Count; i++)
+            copy.Attributes.Add(source.GetNameAt(i), source.GetValueSpanAt(i));
         return copy;
     }
 
@@ -664,7 +672,7 @@ public sealed class Element : Node
         base.ResetForPool();
         TagName = string.Empty;
         Namespace = ElementNamespace.Html;
-        Attributes.Clear();
+        _attributes?.Clear();
     }
 }
 
@@ -732,6 +740,9 @@ internal readonly record struct StoredAttribute(string Name, int Start, int Leng
 public class AttributeCollection : IEnumerable<HtmlAttribute>
 {
     private const int MaxRetainedValueChars = 4096;
+
+    // Shared stand-in for an element that has no attribute collection yet; only ever read.
+    internal static readonly AttributeCollection Empty = new();
 
     private StoredAttribute[] _items = [];
     private int _count;

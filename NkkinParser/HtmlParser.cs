@@ -827,7 +827,7 @@ public sealed class HtmlParser : IDisposable
                 {
                     var entry = _activeFormattingElements[j];
                     if (entry == Marker) break;
-                    if (entry.TagName == tagName && AttributesEqual(entry.Attributes, element.Attributes))
+                    if (entry.TagName == tagName && AttributesEqual(entry.ReadAttributes, element.ReadAttributes))
                     {
                         count++;
                         if (count == 3)
@@ -1137,13 +1137,16 @@ public sealed class HtmlParser : IDisposable
         for (int i = 0; i < incoming.Count; i++)
         {
             var name = incoming.GetNameAt(i);
-            if (!target.Attributes.Contains(name))
+            if (!target.ReadAttributes.Contains(name))
                 target.Attributes.Add(name, incoming.GetValueSpanAt(i));
         }
     }
 
-    private static void CopyAttributes(AttributeCollection from, AttributeCollection to)
+    private static void CopyAttributes(Element source, Element target)
     {
+        var from = source.ReadAttributes;
+        if (from.Count == 0) return;
+        var to = target.Attributes;
         for (int i = 0; i < from.Count; i++)
             to.Add(from.GetNameAt(i), from.GetValueSpanAt(i));
     }
@@ -1442,7 +1445,7 @@ public sealed class HtmlParser : IDisposable
                 }
 
                 var clone = AllocateElement(node.TagName);
-                CopyAttributes(node.Attributes, clone.Attributes);
+                CopyAttributes(node, clone);
                 _activeFormattingElements[afeIdx] = clone;
                 _openElements[nodeIdx] = clone;
                 node = clone;
@@ -1466,7 +1469,7 @@ public sealed class HtmlParser : IDisposable
             }
 
             var newElement = AllocateElement(formattingElement.TagName);
-            CopyAttributes(formattingElement.Attributes, newElement.Attributes);
+            CopyAttributes(formattingElement, newElement);
             while (furthestBlock.FirstChild != null)
             {
                 var child = furthestBlock.FirstChild;
@@ -1588,7 +1591,7 @@ public sealed class HtmlParser : IDisposable
         {
             entry = _activeFormattingElements[idx];
             var newElement = AllocateElement(entry.TagName);
-            CopyAttributes(entry.Attributes, newElement.Attributes);
+            CopyAttributes(entry, newElement);
 
             if (IsInsideTableButNotCell()) FosterParent(newElement);
             else _current.AppendChildUnchecked(newElement);
@@ -1626,7 +1629,7 @@ public sealed class HtmlParser : IDisposable
     private void ReadAttributes(HtmlTokenizer tokenizer, HtmlToken token, Element element)
     {
         tokenizer.GetAttributes(token, _attributeScratch, _interner);
-        element.Attributes.AssignExact(_attributeScratch);
+        if (_attributeScratch.Count > 0) element.Attributes.AssignExact(_attributeScratch);
     }
 
     private Element AllocateElement(string tagName)

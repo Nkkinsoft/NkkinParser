@@ -51,7 +51,7 @@ public static class HtmlSerializer
                     {
                         builder.Append('<');
                         builder.Append(el.TagName);
-                        var attributes = el.Attributes;
+                        var attributes = el.ReadAttributes;
                         for (int i = 0; i < attributes.Count; i++)
                         {
                             builder.Append(' ');
