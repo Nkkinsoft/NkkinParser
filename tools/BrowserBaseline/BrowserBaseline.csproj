@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Not part of NkkinParser.sln and not needed for the normal benchmarks. Times Chromium's own HTML
+    parser (through Playwright) on the same real pages, as a reference from a different category:
+    a browser engine written in C++. See README.md in this folder.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Playwright" Version="1.66.0" />
+    <ProjectReference Include="..\..\NkkinParser\NkkinParser.csproj" />
+  </ItemGroup>
+</Project>
