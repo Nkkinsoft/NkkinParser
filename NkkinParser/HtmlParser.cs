@@ -27,6 +27,9 @@ public sealed class HtmlParser : IDisposable
     private Element? _current;
     private bool _parsed;
     private bool _hasEdgeSpace;
+    // Text nodes created with an edge space (pooled array, returned when the parse ends).
+    private Text[] _edgeTexts = [];
+    private int _edgeTextCount;
     // Scope marker in the active-formatting list (td/th/caption/object/...): formatting elements
     // opened outside a cell must not be reopened inside it, or vice versa.
     private static readonly Element Marker = new() { TagName = "#marker" };
@@ -139,6 +142,8 @@ public sealed class HtmlParser : IDisposable
             EnsureBody();
         }
         if (_hasEdgeSpace) TrimBlockEdgeWhitespace();
+        ReturnEdgeTexts();
+        _edgeTextCount = 0;
         return _document;
     }
 
@@ -214,6 +219,8 @@ public sealed class HtmlParser : IDisposable
         RunTreeConstruction();
         if (htmlContext && !_bodyStarted) EnsureBody();
         if (_hasEdgeSpace) TrimBlockEdgeWhitespace();
+        ReturnEdgeTexts();
+        _edgeTextCount = 0;
 
         // The scaffolding (root, implied table structure, context element) is not part of the fragment:
         // the fragment is everything inside it, in document order, including nodes that were
@@ -354,26 +361,48 @@ public sealed class HtmlParser : IDisposable
         return _interner.InternLowercase(raw.Slice(start, i - start));
     }
 
+    // Entities are decoded into a scratch buffer and the text is collapsed straight into its final
+    // string, so a kept text node costs one string and a dropped whitespace run costs none (this
+    // used to make up to three: decoded, normalized, and normalized with its edge spaces).
+    [System.Runtime.CompilerServices.SkipLocalsInit]
     private void HandleText(ReadOnlySpan<char> text)
     {
-        string decoded = HtmlEntityDecoder.Decode(text);
+        if (text.IndexOf('&') < 0)
+        {
+            HandleDecodedText(text);
+            return;
+        }
+
+        char[]? rented = null;
+        Span<char> buffer = text.Length <= 512 ? stackalloc char[512] : (rented = System.Buffers.ArrayPool<char>.Shared.Rent(text.Length));
+        try
+        {
+            HandleDecodedText(buffer.Slice(0, HtmlEntityDecoder.DecodeIntoSpan(text, buffer)));
+        }
+        finally
+        {
+            if (rented != null) System.Buffers.ArrayPool<char>.Shared.Return(rented);
+        }
+    }
+
+    private void HandleDecodedText(ReadOnlySpan<char> decoded)
+    {
         if (decoded.Length == 0) return;
         if (_openTemplates > 0 && CurrentTemplateMode() == TemplateMode.ColumnGroup) return;
         if (_current is { TagName: "colgroup", Namespace: ElementNamespace.Html })
         {
             // Text ends a column group (and is then foster-parented); in a "colgroup" fragment it is dropped.
-            if (TextNormalizer.Normalize(decoded).Length == 0 || _openElements.Count - 1 <= _fragmentFloor) return;
+            if (TextNormalizer.IsWhiteSpaceOnly(decoded) || _openElements.Count - 1 <= _fragmentFloor) return;
             PopOpenElementsTo(_openElements.Count - 1);
         }
-        if (_openPre > 0) { HandlePreText(decoded); return; }
-        string normalized = TextNormalizer.Normalize(decoded);
+        if (_openPre > 0) { HandlePreText(decoded.ToString()); return; }
 
         // A collapsed run of whitespace next to inline content is significant ("Hello <b>x</b>"),
         // so keep one space at each edge; TrimBlockEdgeWhitespace drops the ones that turn out to
         // sit at a block boundary.
         bool lead = char.IsWhiteSpace(decoded[0]);
         bool trail = char.IsWhiteSpace(decoded[decoded.Length - 1]);
-        bool whitespaceOnly = normalized.Length == 0;
+        bool whitespaceOnly = (lead || trail) && TextNormalizer.IsWhiteSpaceOnly(decoded);
 
         if (whitespaceOnly && !(_current?.LastChild is Element prev && IsInlineElement(prev.TagName))) return;
 
@@ -392,18 +421,17 @@ public sealed class HtmlParser : IDisposable
         {
             if (whitespaceOnly) return;
             var textNode = _arena.AllocateManaged<Text>();
-            textNode.Data = normalized;
+            textNode.Data = TextNormalizer.Normalize(decoded);
             FosterParent(textNode);
             return;
         }
 
-        if (whitespaceOnly) normalized = " ";
-        else if (lead || trail) normalized = string.Concat(lead ? " " : "", normalized, trail ? " " : "");
         if (lead || trail) _hasEdgeSpace = true;
 
         var textNodeEl = _arena.AllocateManaged<Text>();
-        textNodeEl.Data = normalized;
+        textNodeEl.Data = whitespaceOnly ? " " : TextNormalizer.NormalizeWithEdgeSpaces(decoded, lead, trail);
         _current.AppendChildUnchecked(textNodeEl);
+        if (lead || trail) TrackEdgeText(textNodeEl);
     }
 
     // Text inside <pre>/<listing>: no collapsing or trimming, and a newline right after the start tag is dropped.
@@ -419,46 +447,80 @@ public sealed class HtmlParser : IDisposable
         var textNode = _arena.AllocateManaged<Text>();
         textNode.Data = decoded;
         _current!.AppendChildUnchecked(textNode);
+        if (HasEdgeSpace(decoded)) TrackEdgeText(textNode);
     }
 
     // Removes the edge spaces HandleText kept where they end up at a block boundary
-    // (start/end of a parent, or next to a non-inline element). Iterative, like all tree walks.
+    // (start/end of a parent, or next to a non-inline element). Only the parents of text nodes that
+    // were created with an edge space can hold one, so only their children are visited, each parent
+    // once and in sibling order (a removed text changes only its siblings' neighbours). Text under a
+    // whitespace-preserving element, or no longer in the document, is left alone.
     private void TrimBlockEdgeWhitespace()
     {
-        Node? node = _document.FirstChild;
-        while (node != null)
+        for (int i = 0; i < _edgeTextCount; i++)
         {
-            Node? next;
-            if (node is Element pe && IsWhitespacePreserving(pe.TagName))
+            var candidate = _edgeTexts[i];
+            if (candidate.TrimVisited || candidate.Parent is not Element parent) continue;
+            bool trim = IsTrimmableParent(parent);
+            Node? node = parent.FirstChild;
+            while (node != null)
             {
-                node = node.NextSibling ?? NextAfter(node);
-                continue;
-            }
-            if (node is Text t && t.Parent is Element p && !IsWhitespacePreserving(p.TagName))
-            {
-                var data = t.Data;
-                bool startEdge = data.Length > 0 && data[0] == ' ' && !IsInlineNeighbour(t.PreviousSibling);
-                bool endEdge = data.Length > 0 && data[data.Length - 1] == ' ' && !IsInlineNeighbour(t.NextSibling);
-                if (startEdge || endEdge)
+                Node? next = node.NextSibling;
+                if (node is Text t)
                 {
-                    int s = startEdge ? 1 : 0;
-                    int e = Math.Max(s, data.Length - (endEdge ? 1 : 0));
-                    data = data.Substring(s, e - s);
-                    if (data.Length == 0)
-                    {
-                        next = t.NextSibling ?? NextAfter(t);
-                        t.Detach();
-                        node = next;
-                        continue;
-                    }
-                    t.Data = data;
+                    t.TrimVisited = true;
+                    if (trim) TrimEdges(t);
                 }
+                node = next;
             }
-
-            if (node.FirstChild != null) node = node.FirstChild;
-            else node = node.NextSibling ?? NextAfter(node);
         }
     }
+
+    private bool IsTrimmableParent(Element parent)
+    {
+        Node node = parent;
+        while (true)
+        {
+            if (node is Element e && IsWhitespacePreserving(e.TagName)) return false;
+            if (node.Parent == null) return node == _document;
+            node = node.Parent;
+        }
+    }
+
+    private static void TrimEdges(Text t)
+    {
+        var data = t.Data;
+        bool startEdge = data.Length > 0 && data[0] == ' ' && !IsInlineNeighbour(t.PreviousSibling);
+        bool endEdge = data.Length > 0 && data[data.Length - 1] == ' ' && !IsInlineNeighbour(t.NextSibling);
+        if (!startEdge && !endEdge) return;
+        int s = startEdge ? 1 : 0;
+        int e = Math.Max(s, data.Length - (endEdge ? 1 : 0));
+        if (e == s) t.Detach();
+        else t.Data = data.Substring(s, e - s);
+    }
+
+    // Remembers a text node whose data starts or ends with a space, for TrimBlockEdgeWhitespace.
+    private void TrackEdgeText(Text text)
+    {
+        if (_edgeTextCount == _edgeTexts.Length)
+        {
+            var bigger = System.Buffers.ArrayPool<Text>.Shared.Rent(Math.Max(64, _edgeTexts.Length * 2));
+            Array.Copy(_edgeTexts, bigger, _edgeTextCount);
+            ReturnEdgeTexts();
+            _edgeTexts = bigger;
+        }
+        _edgeTexts[_edgeTextCount++] = text;
+    }
+
+    private void ReturnEdgeTexts()
+    {
+        if (_edgeTexts.Length == 0) return;
+        Array.Clear(_edgeTexts, 0, _edgeTextCount);
+        System.Buffers.ArrayPool<Text>.Shared.Return(_edgeTexts);
+        _edgeTexts = [];
+    }
+
+    private static bool HasEdgeSpace(string data) => data.Length > 0 && (data[0] == ' ' || data[data.Length - 1] == ' ');
 
     private static Node? NextAfter(Node node)
     {
@@ -515,6 +577,7 @@ public sealed class HtmlParser : IDisposable
         var textNode = _arena.AllocateManaged<Text>();
         textNode.Data = content;
         _current.AppendChildUnchecked(textNode);
+        if (HasEdgeSpace(content)) TrackEdgeText(textNode);
     }
 
     private void HandleStartTag(ref HtmlTokenizer tokenizer, HtmlToken token)
@@ -722,7 +785,7 @@ public sealed class HtmlParser : IDisposable
         }
 
         var element = AllocateElement(tagName);
-        tokenizer.GetAttributes(token, element.Attributes, _interner);
+        ReadAttributes(tokenizer, token, element);
         if (tagName == "head") _headElement ??= element;
         else if (tagName == "body") _bodyStarted = true;
         else if (tagName == "form" && _openTemplates == 0) _formElement = element;
@@ -1007,7 +1070,7 @@ public sealed class HtmlParser : IDisposable
 
         var element = AllocateElement(ForeignContent.AdjustTagName(ns, tagName));
         element.Namespace = ns;
-        tokenizer.GetAttributes(token, element.Attributes, _interner);
+        ReadAttributes(tokenizer, token, element);
         ForeignContent.AdjustAttributes(element);
 
         if (_current == null) _document.AppendChildUnchecked(element);
@@ -1555,6 +1618,15 @@ public sealed class HtmlParser : IDisposable
     private static bool IsTableTag(string tag)
     {
         return tag is "table" or "tbody" or "thead" or "tfoot" or "tr" or "td" or "th" or "caption" or "colgroup" or "col";
+    }
+
+    // Reused for every tag: see AttributeCollection.AssignExact.
+    private readonly AttributeCollection _attributeScratch = new();
+
+    private void ReadAttributes(HtmlTokenizer tokenizer, HtmlToken token, Element element)
+    {
+        tokenizer.GetAttributes(token, _attributeScratch, _interner);
+        element.Attributes.AssignExact(_attributeScratch);
     }
 
     private Element AllocateElement(string tagName)

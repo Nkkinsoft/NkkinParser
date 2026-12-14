@@ -8,6 +8,60 @@ namespace NkkinParser;
 /// <summary>Collapses runs of whitespace in text.</summary>
 public static unsafe class TextNormalizer
 {
+    /// <summary>True when <paramref name="input"/> is empty or made only of whitespace (<see cref="char.IsWhiteSpace(char)"/>), i.e. when <see cref="Normalize"/> would return an empty string.</summary>
+    internal static bool IsWhiteSpaceOnly(ReadOnlySpan<char> input)
+    {
+        foreach (char c in input)
+        {
+            if ((uint)(c - '!') < 0x7F - '!') return false; // printable ASCII: the common case, decided at once
+            if (!char.IsWhiteSpace(c)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// <see cref="Normalize"/>, plus one space in front when <paramref name="lead"/> and one at the end
+    /// when <paramref name="trail"/>, built as a single string. The input must hold non-whitespace.
+    /// </summary>
+    [SkipLocalsInit]
+    internal static string NormalizeWithEdgeSpaces(ReadOnlySpan<char> input, bool lead, bool trail)
+    {
+        if (!lead && !trail && !NeedsCollapse(input)) return input.ToString();
+
+        char[]? rented = null;
+        int capacity = input.Length + 2;
+        Span<char> buffer = capacity <= 512 ? stackalloc char[512] : (rented = ArrayPool<char>.Shared.Rent(capacity));
+        try
+        {
+            int pos = 0;
+            if (lead) buffer[pos++] = ' ';
+            pos += NormalizeIntoSpan(input, buffer.Slice(pos));
+            if (trail) buffer[pos++] = ' ';
+            return new string(buffer.Slice(0, pos));
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<char>.Shared.Return(rented);
+        }
+    }
+
+    // True when collapsing would change an already-trimmed span: two whitespace characters in a row,
+    // or any whitespace other than a plain space.
+    private static bool NeedsCollapse(ReadOnlySpan<char> sliced)
+    {
+        for (int idx = 0; idx < sliced.Length; idx++)
+        {
+            char c = sliced[idx];
+            if ((uint)(c - '!') < 0x7F - '!') continue;
+            if (char.IsWhiteSpace(c))
+            {
+                if (c != ' ') return true;
+                if (idx + 1 < sliced.Length && char.IsWhiteSpace(sliced[idx + 1])) return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>Trims <paramref name="input"/> and collapses each whitespace run to a single space.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static string Normalize(ReadOnlySpan<char> input)
@@ -24,24 +78,7 @@ public static unsafe class TextNormalizer
         while (end > start && char.IsWhiteSpace(input[end])) end--;
         var sliced = input.Slice(start, end - start + 1);
 
-        // Check if we need to collapse whitespace
-        bool needsCollapse = false;
-        for (int idx = 0; idx < sliced.Length; idx++)
-        {
-            if (char.IsWhiteSpace(sliced[idx]))
-            {
-                if (idx + 1 < sliced.Length && char.IsWhiteSpace(sliced[idx + 1]))
-                {
-                    needsCollapse = true;
-                    break;
-                }
-                if (sliced[idx] != ' ') // Tabs, newlines, etc.
-                {
-                    needsCollapse = true;
-                    break;
-                }
-            }
-        }
+        bool needsCollapse = NeedsCollapse(sliced);
 
         if (!needsCollapse) return sliced.ToString();
 
@@ -55,10 +92,13 @@ public static unsafe class TextNormalizer
     // whitespace character in a 16-char chunk - which is nearly every real HTML text node -
     // so the SIMD path contributed almost nothing in practice. This version keeps vectorizing
     // after each whitespace run instead of giving up.
+    // SkipLocalsInit: the buffer is only read where it was written. Zeroing an 8 KB stack buffer for
+    // every text node used to cost more than the collapse itself.
+    [SkipLocalsInit]
     private static string CollapseWhitespaceSimd(ReadOnlySpan<char> input)
     {
         char[]? rented = null;
-        Span<char> buffer = input.Length <= 4096 ? stackalloc char[4096] : (rented = ArrayPool<char>.Shared.Rent(input.Length));
+        Span<char> buffer = input.Length <= 1024 ? stackalloc char[1024] : (rented = ArrayPool<char>.Shared.Rent(input.Length));
 
         try
         {
@@ -199,24 +239,7 @@ public static unsafe class TextNormalizer
         while (end > start && char.IsWhiteSpace(input[end])) end--;
         var sliced = input.Slice(start, end - start + 1);
 
-        // Fast path: no collapse needed
-        bool needsCollapse = false;
-        for (int idx = 0; idx < sliced.Length; idx++)
-        {
-            if (char.IsWhiteSpace(sliced[idx]))
-            {
-                if (idx + 1 < sliced.Length && char.IsWhiteSpace(sliced[idx + 1]))
-                {
-                    needsCollapse = true;
-                    break;
-                }
-                if (sliced[idx] != ' ')
-                {
-                    needsCollapse = true;
-                    break;
-                }
-            }
-        }
+        bool needsCollapse = NeedsCollapse(sliced);
 
         if (!needsCollapse)
         {
@@ -224,58 +247,37 @@ public static unsafe class TextNormalizer
             return sliced.Length;
         }
 
-        // Collapse needed
+        // Collapse needed: copy each run of plain ASCII in one go (Span.CopyTo is vectorized) and
+        // turn each whitespace run into one space. (The previous hand-vectorized copy forgot to advance
+        // the destination after its vector loop, so runs of 16+ characters came out corrupted.)
         int destIdx = 0;
         int i = 0;
         int length = sliced.Length;
 
-        fixed (char* srcPtr = sliced)
-        fixed (char* dstPtr = destination)
+        while (i < length)
         {
-            while (i < length)
+            int runStart = i;
+            int stop = FindNextWhitespaceOrNonAscii(sliced, i);
+
+            if (stop > runStart)
             {
-                int runStart = i;
-                int stop = FindNextWhitespaceOrNonAscii(sliced, i);
+                sliced.Slice(runStart, stop - runStart).CopyTo(destination.Slice(destIdx));
+                destIdx += stop - runStart;
+            }
 
-                if (stop > runStart)
-                {
-                    if (Vector128.IsHardwareAccelerated && stop - runStart >= 16)
-                    {
-                        // Use vectorized copy for large runs
-                        int copyLen = stop - runStart;
-                        int vecCount = copyLen & ~15;
-                        for (int v = 0; v < vecCount; v += 16)
-                        {
-                            var chunk = Vector128.Load((ushort*)(srcPtr + runStart + v));
-                            chunk.Store((ushort*)(dstPtr + destIdx + v));
-                        }
-                        // Copy remainder
-                        for (int r = runStart + vecCount; r < stop; r++)
-                        {
-                            dstPtr[destIdx++] = srcPtr[r];
-                        }
-                    }
-                    else
-                    {
-                        sliced.Slice(runStart, stop - runStart).CopyTo(destination.Slice(destIdx));
-                        destIdx += stop - runStart;
-                    }
-                }
+            i = stop;
+            if (i >= length) break;
 
-                i = stop;
-                if (i >= length) break;
-
-                if (char.IsWhiteSpace(sliced[i]))
-                {
-                    destination[destIdx++] = ' ';
-                    i++;
-                    while (i < length && char.IsWhiteSpace(sliced[i])) i++;
-                }
-                else
-                {
-                    destination[destIdx++] = sliced[i];
-                    i++;
-                }
+            if (char.IsWhiteSpace(sliced[i]))
+            {
+                destination[destIdx++] = ' ';
+                i++;
+                while (i < length && char.IsWhiteSpace(sliced[i])) i++;
+            }
+            else
+            {
+                destination[destIdx++] = sliced[i];
+                i++;
             }
         }
 

@@ -139,13 +139,8 @@ public ref struct HtmlTokenizer
     private HtmlToken ConsumeTag(int start, HtmlTokenKind kind)
     {
         int tagNameStart = _position;
-        // Scan until '>', whitespace, or '/'
-        while (!IsEof())
-        {
-            char c = _source[_position];
-            if (c == '>' || char.IsWhiteSpace(c) || c == '/') break;
-            Advance();
-        }
+        // The name runs until '>', '/' or whitespace.
+        _position += TagNameLength(_source.Slice(_position));
 
         int tagNameEnd = _position;
         ReadOnlySpan<char> tagName = _source.Slice(tagNameStart, tagNameEnd - tagNameStart);
@@ -285,6 +280,25 @@ public ref struct HtmlTokenizer
         }
     }
 
+    // A tag name runs until '>', '/' or whitespace. Names are a few characters long, so a scalar loop
+    // with an ASCII fast path beats a vectorized search here.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int TagNameLength(ReadOnlySpan<char> span)
+    {
+        int i = 0;
+        for (; i < span.Length; i++)
+        {
+            char c = span[i];
+            if ((uint)(c - '!') < 0x7F - '!')
+            {
+                if (c is '>' or '/') break;
+                continue;
+            }
+            if (char.IsWhiteSpace(c)) break;
+        }
+        return i;
+    }
+
     private static readonly SearchValues<char> AttributeNameEnd = SearchValues.Create("= \t\r\n\f>/");
     private static readonly SearchValues<char> UnquotedValueEnd = SearchValues.Create(" \t\r\n\f>");
 
@@ -295,13 +309,11 @@ public ref struct HtmlTokenizer
     public void GetAttributes(HtmlToken token, AttributeCollection attributes, StringInterner interner)
     {
         ReadOnlySpan<char> span = token.Value;
+        attributes.Clear();
         if (span.Length < 3) return;
 
-        attributes.Clear();
-
-        // Skip '<' and tag name
-        int i = 1;
-        while (i < span.Length && !char.IsWhiteSpace(span[i]) && span[i] != '>' && span[i] != '/') i++;
+        // Skip '<' and the tag name
+        int i = 1 + TagNameLength(span.Slice(1));
 
         while (i < span.Length)
         {

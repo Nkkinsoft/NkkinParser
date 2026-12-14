@@ -41,6 +41,8 @@ public abstract class Node
     public Node? NextSibling { get; internal set; }
     /// <summary>The previous sibling, or null.</summary>
     public Node? PreviousSibling { get; internal set; }
+    // Set on the text nodes HtmlParser's edge-space trim has already visited; free (it fits in the padding after NodeType).
+    internal bool TrimVisited;
 
     /// <summary>This node serialized as HTML, including the node itself.</summary>
     public string OuterHtml => HtmlSerializer.Serialize(this, true);
@@ -277,6 +279,7 @@ public abstract class Node
         LastChild = null;
         NextSibling = null;
         PreviousSibling = null;
+        TrimVisited = false;
     }
 }
 
@@ -793,10 +796,32 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
     {
         for (int i = 0; i < _count; i++)
         {
-            if (string.Equals(_items[i].Name, name, StringComparison.OrdinalIgnoreCase))
+            // Names from the parser are interned, so the reference check settles most lookups.
+            string stored = _items[i].Name;
+            if (ReferenceEquals(stored, name) || string.Equals(stored, name, StringComparison.OrdinalIgnoreCase))
                 return i;
         }
         return -1;
+    }
+
+    // Replaces the contents with a copy of `source` whose arrays are exactly as long as needed. The
+    // parser reads each tag's attributes into one reused scratch collection and then copies them here,
+    // instead of growing every element's arrays from 4 slots and 32 chars.
+    internal void AssignExact(AttributeCollection source)
+    {
+        int count = source._count;
+        if (count == 0)
+        {
+            Clear();
+            return;
+        }
+
+        var items = new StoredAttribute[count];
+        Array.Copy(source._items, items, count);
+        _items = items;
+        _count = count;
+        _values = source._valuePos == 0 ? [] : source._values.AsSpan(0, source._valuePos).ToArray();
+        _valuePos = source._valuePos;
     }
 
     /// <summary>Gets the value of <paramref name="name"/> (case-insensitive).</summary>
