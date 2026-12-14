@@ -6,15 +6,17 @@
 
 **A fast, low-allocation HTML5 parser and CSS selector engine for .NET 10 and .NET 11.**
 
+[![NuGet](https://img.shields.io/nuget/v/NkkinParser.svg)](https://www.nuget.org/packages/NkkinParser)
+[![NuGet downloads](https://img.shields.io/nuget/dt/NkkinParser.svg)](https://www.nuget.org/packages/NkkinParser)
 [![.NET 10 | 11](https://img.shields.io/badge/.NET-10%20%7C%2011-blue.svg)](https://dotnet.microsoft.com/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Stars](https://img.shields.io/github/stars/Nkkinsoft/NkkinParser?style=social)](https://github.com/Nkkinsoft/NkkinParser/stargazers)
 
 NkkinParser turns real-world, messy HTML into a DOM the way a browser would, then lets you query it with CSS selectors. It has **no dependencies**, and on the benchmarks in this repo it parses roughly **2.7× faster than AngleSharp and 3.3× faster than HtmlAgilityPack** with about half of AngleSharp's allocations. Its indexed selector queries run about 1.8× faster than AngleSharp's at 0.4× the allocation ([details and caveats](#performance)).
 
 It is checked three ways: **all 1,740 html5lib tree-construction cases and all 206 fragment cases**, **28 real web pages that match AngleSharp** on body text and 840 selector results, and **seeded fuzzing** for hangs, crashes and corrupt trees ([how](#how-it-is-verified)).
 
-- [Install](#install) · [Quick start](#quick-start) · [Usage](#usage) · [Editing the DOM](#navigating-and-editing-the-dom) · [CSS selectors](#supported-css-selectors)
+- [Install](#install) · [Migrating from HtmlAgilityPack or AngleSharp](#migrating-from-htmlagilitypack-or-anglesharp) · [Quick start](#quick-start) · [Usage](#usage) · [Editing the DOM](#navigating-and-editing-the-dom) · [CSS selectors](#supported-css-selectors)
 - [How the DOM behaves](#how-the-dom-behaves) · [Performance](#performance) · [Verification](#how-it-is-verified)
 - [Limitations](#limitations) · [Development](#development)
 
@@ -23,10 +25,17 @@ It is checked three ways: **all 1,740 html5lib tree-construction cases and all 2
 NkkinParser targets `net10.0` and `net11.0`, has no external dependencies, and is trim- and Native-AOT-compatible. Query results are `ImmutableArray<Element>`: use `.Length` (not `.Count`).
 
 ```bash
-dotnet add package NkkinParser        # once published to NuGet
+dotnet add package NkkinParser
 ```
 
-Until then, reference the project directly (`NkkinParser/NkkinParser.csproj`) or build a package yourself with `dotnet pack -c Release NkkinParser`.
+The package is on [nuget.org](https://www.nuget.org/packages/NkkinParser).
+
+### Migrating from HtmlAgilityPack or AngleSharp
+
+Two guides map each API call to its NkkinParser equivalent, with code samples and the behaviour differences to check:
+
+- [From HtmlAgilityPack](docs/migrating-from-htmlagilitypack.md), including an XPath-to-CSS table
+- [From AngleSharp](docs/migrating-from-anglesharp.md)
 
 ## Quick start
 
@@ -312,6 +321,10 @@ Always build, test and benchmark in `Release`: the vectorized and allocation-sen
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed between versions.
 
+## Contributing
+
+Issues and pull requests are welcome; [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build, test and benchmark a change.
+
 ## License
 
-MIT.
+[MIT](LICENSE).

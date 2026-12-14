@@ -12,6 +12,8 @@ dotnet add package NkkinParser
 
 Targets `net10.0` and `net11.0`. `QuerySelectorAll` returns `ImmutableArray<Element>` (use `.Length`).
 
+Coming from another library? The migration guides map each call: [from HtmlAgilityPack](https://github.com/Nkkinsoft/NkkinParser/blob/main/docs/migrating-from-htmlagilitypack.md) (with an XPath-to-CSS table) and [from AngleSharp](https://github.com/Nkkinsoft/NkkinParser/blob/main/docs/migrating-from-anglesharp.md).
+
 ## Quick start
 
 ```csharp
@@ -103,5 +105,6 @@ Not a browser engine (no scripting, CSS cascade or layout; it parses like a brow
 
 - [Full README](https://github.com/Nkkinsoft/NkkinParser#readme)
 - [Changelog](https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md), including the breaking changes in 2.0.0
+- Migration guides: [from HtmlAgilityPack](https://github.com/Nkkinsoft/NkkinParser/blob/main/docs/migrating-from-htmlagilitypack.md), [from AngleSharp](https://github.com/Nkkinsoft/NkkinParser/blob/main/docs/migrating-from-anglesharp.md)
 
 MIT licensed.
