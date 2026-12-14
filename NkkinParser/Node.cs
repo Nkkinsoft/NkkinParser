@@ -23,7 +23,9 @@ public enum NodeType : byte
     /// <summary>A comment.</summary>
     Comment,
     /// <summary>A doctype.</summary>
-    Doctype
+    Doctype,
+    /// <summary>A processing instruction (<c>&lt;?target data&gt;</c>).</summary>
+    ProcessingInstruction
 }
 
 /// <summary>Base class of all DOM nodes.</summary>
@@ -208,7 +210,7 @@ public abstract class Node
     {
         ArgumentNullException.ThrowIfNull(child);
         if (child is Document) throw new ArgumentException("A document cannot be a child.", nameof(child));
-        if (this is Text or Comment or Doctype) throw new InvalidOperationException($"A {NodeType} node cannot have children.");
+        if (this is Text or Comment or Doctype or ProcessingInstruction) throw new InvalidOperationException($"A {NodeType} node cannot have children.");
         if (child.Contains(this)) throw new ArgumentException("A node cannot be inserted into itself or one of its descendants.", nameof(child));
     }
 
@@ -706,15 +708,44 @@ public sealed class Doctype : Node
 {
     /// <summary>The lower-cased doctype name.</summary>
     public string Name { get; set; } = string.Empty;
+    /// <summary>The public identifier (<c>PUBLIC "..."</c>), or an empty string when there is none.</summary>
+    public string PublicId { get; set; } = string.Empty;
+    /// <summary>The system identifier (the URL after <c>PUBLIC</c> or <c>SYSTEM</c>), or an empty string when there is none.</summary>
+    public string SystemId { get; set; } = string.Empty;
     /// <summary>Creates a doctype node.</summary>
     public Doctype() => NodeType = NodeType.Doctype;
 
-    private protected override Node CloneSelf() => new Doctype { Name = Name };
+    private protected override Node CloneSelf() => new Doctype { Name = Name, PublicId = PublicId, SystemId = SystemId };
 
     internal override void ResetForPool()
     {
         base.ResetForPool();
         Name = string.Empty;
+        PublicId = string.Empty;
+        SystemId = string.Empty;
+    }
+}
+
+/// <summary>
+/// A processing instruction such as <c>&lt;?php echo 1 ?&gt;</c>. HTML parsers create one for
+/// <c>&lt;?target data&gt;</c> (a target of <c>xml</c> or <c>xml-stylesheet</c> stays a comment).
+/// </summary>
+public sealed class ProcessingInstruction : Node
+{
+    /// <summary>The target: the name right after <c>&lt;?</c>.</summary>
+    public string Target { get; set; } = string.Empty;
+    /// <summary>The data after the target, without the closing <c>?&gt;</c>.</summary>
+    public string Data { get; set; } = string.Empty;
+    /// <summary>Creates a processing instruction node.</summary>
+    public ProcessingInstruction() => NodeType = NodeType.ProcessingInstruction;
+
+    private protected override Node CloneSelf() => new ProcessingInstruction { Target = Target, Data = Data };
+
+    internal override void ResetForPool()
+    {
+        base.ResetForPool();
+        Target = string.Empty;
+        Data = string.Empty;
     }
 }
 
