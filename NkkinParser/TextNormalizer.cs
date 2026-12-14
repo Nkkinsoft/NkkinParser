@@ -24,6 +24,11 @@ public static unsafe class TextNormalizer
     /// when <paramref name="trail"/>, built as a single string. The input must hold non-whitespace.
     /// </summary>
     [SkipLocalsInit]
+    // A string that is already collapsed (single plain spaces only) is its own result: with lead/trail
+    // set from its first/last character, the output would be the same characters.
+    internal static string NormalizeWithEdgeSpaces(string input, bool lead, bool trail)
+        => NeedsCollapse(input) ? NormalizeWithEdgeSpaces(input.AsSpan(), lead, trail) : input;
+
     internal static string NormalizeWithEdgeSpaces(ReadOnlySpan<char> input, bool lead, bool trail)
     {
         if (!lead && !trail && !NeedsCollapse(input)) return input.ToString();

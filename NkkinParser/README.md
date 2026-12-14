@@ -75,7 +75,8 @@ await foreach (var node in HtmlParser.ParseAsync(stream, cancellationToken)) { /
 - `<p>x</p>` becomes `html > head + body > p`, so `QuerySelector("body")` always works.
 - Text is whitespace-collapsed and trimmed at block boundaries, keeping one space between inline elements (`Hello <b>world</b>` reads `Hello world`); `pre`, `listing`, `textarea`, `script` and `style` are verbatim.
 - `<template>` content is inert, as in a browser: document-level queries, `DocumentIndex` and an ancestor's `TextContent` skip it. Query the template element itself (`Element.IsTemplate`) to reach it.
-- Comment and doctype nodes hold only their data or name, not the delimiters.
+- Comment and doctype nodes hold only their data or name, not the delimiters; doctypes keep their public and system identifiers.
+- `<?target data?>` becomes a `ProcessingInstruction` node, a `<frameset>` document has no body, and everything after `<plaintext>` is text.
 - A tag still open at the end of the input is dropped.
 
 ## Performance
@@ -92,11 +93,11 @@ AngleSharp is still the more conformant parser and the fuller DOM, and HtmlAgili
 
 ## Verification
 
-418 unit-test cases, seeded fuzzing, about 94% of the html5lib tree-construction cases (896 of 957 at this release) and 92% of its fragment cases, and a real-page comparison against AngleSharp. See [How it is verified](https://github.com/Nkkinsoft/NkkinParser#how-it-is-verified).
+418 unit-test cases, seeded fuzzing, all 1,740 html5lib tree-construction cases and all 206 fragment cases, and a real-page comparison against AngleSharp. See [How it is verified](https://github.com/Nkkinsoft/NkkinParser#how-it-is-verified).
 
 ## Limitations
 
-Not a browser engine (no scripting, CSS cascade or layout); `<frameset>` and `<plaintext>` are not modelled; a few deep table/formatting corner cases differ from the standard; no user-action pseudo-classes (`:hover`, `:focus`) or pseudo-elements.
+Not a browser engine (no scripting, CSS cascade or layout; it parses like a browser with scripting disabled); no user-action pseudo-classes (`:hover`, `:focus`) or pseudo-elements.
 
 ## Links
 

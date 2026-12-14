@@ -23,7 +23,7 @@ public class PerformanceRegressionTests
     [InlineData("<div><b>x</b> </x> <p>y</p></div>", "<div><b>x</b><p>y</p></div>")]
     [InlineData("<div> </x> <b>z</b></div>", "<div><b>z</b></div>")]
     [InlineData("<div>one <i>two</i> three <p> four </p> five </div>", "<div>one <i>two</i> three<p>four</p>five</div>")]
-    [InlineData("<listing> a </listing><div> b </div>", "<listing>a</listing><div>b</div>")]
+    [InlineData("<listing> a </listing><div> b </div>", "<listing> a </listing><div>b</div>")]
     [InlineData("<iframe> raw </iframe><div> c </div>", "<iframe>raw</iframe><div>c</div>")]
     [InlineData("<pre> keep </pre><div> d </div>", "<pre> keep </pre><div>d</div>")]
     [InlineData("<p>x <b>y</b> <i>z</i> </p>", "<p>x <b>y</b> <i>z</i></p>")]

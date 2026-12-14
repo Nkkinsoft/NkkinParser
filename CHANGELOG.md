@@ -4,21 +4,40 @@ This project follows [Semantic Versioning](https://semver.org/). There were no t
 
 ## Unreleased
 
-Faster parsing with a third less memory, and real-page benchmarks. No API changes, and the output is identical to 3.1.0 (checked on 29 real pages and 4,000 random documents and fragments).
-
-### Changed
-
-- **Parsing allocates about 33% less and runs 10–20% faster on real pages** (29 pages, 5.9 MB: 45.0 → 30.0 MB per pass, parse + selectors 114 → 89 ms). Attributes are read into a reused scratch collection and stored at their exact size, an element creates its attribute collection only when it has attributes, text is decoded and normalized in one pass into a single string, and the block-edge whitespace pass visits only the parents of text that can need it instead of the whole tree.
+Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.
 
 ### Added
 
 - **Real-page benchmarks** (`RealPageBenchmark`, `RealPageStreamingBenchmark`): parse, parse bytes, parse + selectors and parse + serialize against AngleSharp, HtmlAgilityPack (with Fizzler) and HtmlKit's tokenizer, on a corpus named by `NKKIN_CORPUS`. The benchmark app also has `alloc` (allocation cross-check) and `verify` (selector counts per library) modes.
 - **`tools/BrowserBaseline`**: an optional Playwright tool that times Chromium's parser on the same pages and compares its selector counts with NkkinParser's.
+- **`ProcessingInstruction` node** (`NodeType.ProcessingInstruction`, with `Target` and `Data`): `<?php echo 1 ?>` is now a processing instruction, as the current standard specifies; it serializes as `<?target data?>`. An `xml` or `xml-stylesheet` target stays a comment.
+- **`Doctype.PublicId` and `Doctype.SystemId`**: the legacy identifiers are kept and serialized, and they decide quirks mode as in browsers.
+- **Frameset documents**: `<frameset>`, `<frame>` and `<noframes>` build the frameset tree (such a document has no `<body>`, so `Document.Body` is `null`).
+- **`<plaintext>`**: everything after it is text.
+- **`<selectedcontent>`**: a single-choice `<select>` copies its selected option's content into its `<selectedcontent>` element, as browsers do.
+
+### Changed
+
+- **Parsing allocates about 25% less and runs about 15% faster on real pages** (29 pages, 5.9 MB: PERF_NUMBERS). Attributes are read into a reused scratch collection and stored at their exact size, an element creates its attribute collection only when something asks for it, and text is decoded and collapsed in one pass into a single string (or none, when it is already collapsed). The tree is the same as before these changes on 29 real pages and 4,000 random documents and fragments.
+- **Comments and processing instructions after `</body>` or `</html>`** go where the standard puts them: inside `<html>` after `</body>`, and at the document level after `</html>` (they used to be appended to the body).
+- **`<?...>` markup** was a comment node; it is now a `ProcessingInstruction` (see above). Code that looked for these as `Comment` nodes needs to check for the new type.
+- **Documents without a doctype are in quirks mode**, so a `<table>` no longer closes an open `<p>` there, as in browsers. Add `<!DOCTYPE html>` for standards mode.
+- **`<noscript>` in the head** is parsed as markup (the parser works with scripting disabled), so `<head><noscript><link></noscript>` keeps the link in the head.
+- **Select parsing follows the 2025 update of the standard**: `<select>` content is parsed as ordinary markup, so a `<div>` or `<button>` inside a select is kept, and `<hr>` is allowed.
 
 ### Fixed
 
 - `TextNormalizer.NormalizeIntoSpan` corrupted text runs of 16 or more characters.
 - `HtmlTokenizer.GetAttributes` now clears the collection for a token too short to hold attributes.
+- Foreign content (`<svg>`, `<math>`) inside tables, scope boundaries at MathML and SVG integration points, `<font color>` leaving SVG, and `xlink:`/`xml:` attributes only being namespaced where the standard says.
+- A `<form>` directly inside a table, `<button>` closing an open button, `</br>` acting as `<br>`, whitespace and text inside tables (foster parenting of non-whitespace runs), and active formatting elements reconstructed before whitespace.
+- `<basefont>`, `<bgsound>`, `<link>`, `<meta>`, `<style>`, `<script>`, `<title>`, `<template>` and `<noframes>` after `</head>` go into the head; a second doctype is ignored; `<!--x--` at the end of the input keeps the right comment text; U+0000 becomes U+FFFD in comments, processing instructions, foreign content and raw-text fragments.
+- Template fragments (`ParseFragment(html, "template")`) allow nested forms, as the reference parsers do.
+- **Deep nesting is linear again**: 50,000 nested `<b>` tags took about 4 s (10 s with text between them) and 20,000 nested tables about 9 s; both now take a few milliseconds.
+
+### Known limits
+
+- The standard still builds some trees that no serializer can round-trip: a formatting element (`<a>`, `<nobr>`) nested in another of the same name across an open `<table>` or `<select>`, and the text after `<plaintext>`. Long fuzz runs (`FUZZ_ITER=20000`) find such inputs; browsers build the same trees.
 
 ## 3.1.0
 

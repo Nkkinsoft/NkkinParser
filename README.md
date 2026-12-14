@@ -12,7 +12,7 @@
 
 NkkinParser turns real-world, messy HTML into a DOM the way a browser would, then lets you query it with CSS selectors. It has **no dependencies**, and on the benchmarks in this repo it parses roughly **2.7× faster than AngleSharp and 3.3× faster than HtmlAgilityPack** with about half of AngleSharp's allocations. Its indexed selector queries run about 1.8× faster than AngleSharp's at 0.4× the allocation ([details and caveats](#performance)).
 
-It is checked three ways: **~94% of the html5lib tree-construction cases** (and 92% of the fragment cases), **28 real web pages that match AngleSharp** on body text and 840 selector results, and **seeded fuzzing** for hangs, crashes and corrupt trees ([how](#how-it-is-verified)).
+It is checked three ways: **all 1,740 html5lib tree-construction cases and all 206 fragment cases**, **28 real web pages that match AngleSharp** on body text and 840 selector results, and **seeded fuzzing** for hangs, crashes and corrupt trees ([how](#how-it-is-verified)).
 
 - [Install](#install) · [Quick start](#quick-start) · [Usage](#usage) · [Editing the DOM](#navigating-and-editing-the-dom) · [CSS selectors](#supported-css-selectors)
 - [How the DOM behaves](#how-the-dom-behaves) · [Performance](#performance) · [Verification](#how-it-is-verified)
@@ -221,7 +221,9 @@ The tree follows the HTML standard closely, with a few deliberate choices:
 - **Implied structure.** `<p>x</p>` becomes `html > head + body > p`, exactly as in a browser, so `QuerySelector("body")` always works.
 - **Whitespace.** Text is collapsed, and trimmed at block boundaries. One space is kept between inline elements, so `Hello <b>world</b>` reads `Hello world`. `pre`, `listing`, `textarea`, `script` and `style` are left verbatim.
 - **Templates are inert.** As in a browser, `<template>` content is skipped by document-level queries, by `DocumentIndex` and by an ancestor's `TextContent`. Query the template element itself, or read its `InnerHtml`, to reach it.
-- **Comments and doctypes** hold only their data or name, not the `<!--` / `<!DOCTYPE` delimiters.
+- **Comments and doctypes** hold only their data or name, not the `<!--` / `<!DOCTYPE` delimiters. A doctype keeps its `PublicId` and `SystemId`, which decide quirks mode.
+- **Processing instructions.** `<?target data?>` becomes a `ProcessingInstruction` node, as the current HTML standard specifies (an `xml` or `xml-stylesheet` target stays a comment).
+- **Frameset and plaintext.** A `<frameset>` document has a `frameset` element instead of a body, so `Document.Body` is `null` there; everything after `<plaintext>` is text.
 - **Truncated markup.** A tag still open at end of input is dropped, as browsers do, instead of swallowing the rest of the document.
 - **Untrusted input is a supported case.** Deep nesting, thousands of distinct tag names, and huge attribute values are covered by regression tests.
 
@@ -310,16 +312,16 @@ Notes on the numbers:
 | Check | Result | Run it |
 |---|---|---|
 | **Unit and regression tests** (tokenizer, tree construction, selectors, entities, encodings, streaming, DOM editing) | 418 test cases | `dotnet test -c Release` |
-| **html5lib tree-construction cases** (from web-platform-tests) | ~94% of 957 applicable cases (896 at 3.1.0, 846 at 3.0.0); fragment cases 115 of 125 (92%) | `scripts/fetch-html5lib.sh <dir>`, then `HTML5LIB_DIR=<dir> dotnet test`. CI enforces floors of 92% (documents) and 90% (fragments). |
+| **html5lib tree-construction cases** (from web-platform-tests) | 100%: all 1,740 document cases and all 206 fragment cases (3.1.0 passed 896 of the 957 cases it ran, with frameset, plaintext, processing instructions and doctype identifiers skipped) | `scripts/fetch-html5lib.sh <dir>`, then `HTML5LIB_DIR=<dir> dotnet test`. CI enforces floors of 99% for both. |
 | **Real pages vs AngleSharp** | 28 pages: identical body text, identical results for 840 selector checks, tree links intact, serialize→reparse stable | `tools/fetch-corpus.sh <dir>`, then `dotnet run -c Release --project tools/CorpusCheck -- <dir>` |
 | **Seeded fuzzing** | no hangs, exceptions or corrupt trees; serialize→reparse reaches a fixed point, except trees the standard itself builds with an `<a>` or `<nobr>` nested in another across a `<table>`, which no serializer can round-trip | runs in `dotnet test`; set `FUZZ_SEED` / `FUZZ_ITER` to fuzz harder |
 
-The conformance run compares tree structure only and normalises text whitespace, because collapsing whitespace is a deliberate difference. It skips `<frameset>`, `<plaintext>`, `<image>`, doctype public/system identifiers and scripting-enabled variants.
+The conformance run compares tree structure only and normalises text whitespace, because collapsing whitespace is a deliberate difference. Every data file runs; only the `#script-on` variants are skipped, because the parser works with scripting disabled (so `<noscript>` content is parsed as markup, as in the `#script-off` variants).
 
 ## Limitations
 
-- **Not a full browser engine.** No scripting, no CSS cascade, no layout. `<frameset>` and `<plaintext>` are not modelled.
-- **A few deep corner cases** (a `<dt>` nested in an `<a>` inside a `<nobr>`, a `<form>` directly inside a table, `<select>` inside tables) do not match the standard.
+- **Not a full browser engine.** No scripting, no CSS cascade, no layout. The parser behaves like a browser with scripting disabled.
+- **Some standard trees cannot round-trip.** The standard builds a few trees that no serializer can write back exactly, such as a formatting element nested in another of the same name across an open `<table>` or `<select>`, or anything after `<plaintext>`.
 - **CSS coverage** is the selector set listed above: no user-action pseudo-classes (`:hover`, `:focus`), no pseudo-elements, no namespace prefixes, and form state comes from attributes only.
 - **Pooling contract.** With `enableNodePooling: true`, do not read the tree after disposing the parser.
 

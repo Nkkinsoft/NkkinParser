@@ -31,6 +31,20 @@ public ref struct HtmlTokenizer
     internal bool AllowCData { get; set; }
     internal bool AllowRawText { get; set; } = true;
 
+    // Tree construction decides when an element's content is raw text (a <title> inside <svg> is
+    // markup, a <noframes> after a frameset is not). With AllowRawText off, the parser calls these
+    // right after the start tag instead; the content then comes back as the next RawText token.
+    internal void SwitchToRawText(ReadOnlySpan<char> tagName) => ConsumeRawText(tagName);
+
+    // <plaintext>: everything after the start tag is text, to the end of the input.
+    internal void SwitchToPlaintext()
+    {
+        if (_position >= _source.Length) return;
+        _pendingRawText = _source.Slice(_position);
+        _hasPendingRawText = true;
+        _position = _source.Length;
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private readonly bool IsEof() => _position >= _source.Length;
 

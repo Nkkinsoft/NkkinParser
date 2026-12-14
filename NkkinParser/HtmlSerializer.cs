@@ -103,9 +103,41 @@ public static class HtmlSerializer
             {
                 builder.Append("<!DOCTYPE ");
                 builder.Append(doctype.Name);
+                // Legacy identifiers decide quirks mode, so keep them: reparsing must give the same tree.
+                if (doctype.PublicId.Length > 0)
+                {
+                    builder.Append(" PUBLIC ");
+                    AppendQuoted(ref builder, doctype.PublicId);
+                    if (doctype.SystemId.Length > 0)
+                    {
+                        builder.Append(' ');
+                        AppendQuoted(ref builder, doctype.SystemId);
+                    }
+                }
+                else if (doctype.SystemId.Length > 0)
+                {
+                    builder.Append(" SYSTEM ");
+                    AppendQuoted(ref builder, doctype.SystemId);
+                }
                 builder.Append('>');
             }
+            else if (node is ProcessingInstruction pi)
+            {
+                builder.Append("<?");
+                builder.Append(pi.Target);
+                builder.Append(' ');
+                builder.Append(pi.Data);
+                builder.Append("?>");
+            }
         }
+    }
+
+    private static void AppendQuoted(ref ValueStringBuilder builder, string value)
+    {
+        char quote = value.Contains('"') ? '\'' : '"';
+        builder.Append(quote);
+        builder.Append(value);
+        builder.Append(quote);
     }
 
     // Copies `value`, replacing '&', '<', '>' (and '"' for attributes) with entities. Runs of

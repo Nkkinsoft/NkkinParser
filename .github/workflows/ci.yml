@@ -33,6 +33,6 @@ jobs:
       - name: Conformance floors
         env:
           HTML5LIB_DIR: ${{ runner.temp }}/html5lib
-          HTML5LIB_MIN: "92"
-          HTML5LIB_FRAGMENT_MIN: "90"
+          HTML5LIB_MIN: "99"
+          HTML5LIB_FRAGMENT_MIN: "99"
         run: dotnet test -c Release -f net11.0 --filter "FullyQualifiedName~Html5LibConformance"
