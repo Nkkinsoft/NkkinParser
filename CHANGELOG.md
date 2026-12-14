@@ -2,6 +2,12 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## Unreleased
+
+### Added
+
+- **XPath 1.0** (`NkkinParser.XPath`): `SelectNodes`, `SelectSingleNode`, `SelectElements`, `SelectValues` and `EvaluateXPath` on any node, and `XPathExpression.Compile` for reuse and `$variables`. All 13 axes, predicates, unions and the 27 core functions, checked against `System.Xml`'s engine; names match case-insensitively as in HTML, `svg:`/`math:` prefixes select foreign elements, and `ends-with`, `lower-case`, `upper-case` and `has-class` are added. On the selector benchmark document it runs 2 to 20 times faster than HtmlAgilityPack's `SelectNodes` and allocates less.
+
 ## 3.1.0
 
 Fragment parsing, and tree construction that matches browsers in many more cases. No breaking changes: code built against 3.0.0 runs unchanged (package validation checks this against the 3.0.0 package).

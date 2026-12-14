@@ -91,9 +91,9 @@ internal sealed class XFunctionCall : XExpr
                 foreach (var arg in _args) sb.Append(arg.Eval(context).AsString());
                 return XValue.String(sb.ToString());
             }
-            case XFn.StartsWith: return XValue.Boolean(Str(context, 0).StartsWith(Str(context, 1), StringComparison.Ordinal));
-            case XFn.EndsWith: return XValue.Boolean(Str(context, 0).EndsWith(Str(context, 1), StringComparison.Ordinal));
-            case XFn.Contains: return XValue.Boolean(Str(context, 0).Contains(Str(context, 1), StringComparison.Ordinal));
+            case XFn.StartsWith: return XValue.Boolean(Span(context, 0).StartsWith(Span(context, 1), StringComparison.Ordinal));
+            case XFn.EndsWith: return XValue.Boolean(Span(context, 0).EndsWith(Span(context, 1), StringComparison.Ordinal));
+            case XFn.Contains: return XValue.Boolean(Span(context, 0).Contains(Span(context, 1), StringComparison.Ordinal));
             case XFn.SubstringBefore:
             {
                 string s = Str(context, 0), t = Str(context, 1);
@@ -110,8 +110,8 @@ internal sealed class XFunctionCall : XExpr
             case XFn.StringLength: return XValue.Number(StringArg(context, 0).Length);
             case XFn.NormalizeSpace: return XValue.String(NormalizeSpace(StringArg(context, 0)));
             case XFn.Translate: return XValue.String(Translate(Str(context, 0), Str(context, 1), Str(context, 2)));
-            case XFn.Boolean: return XValue.Boolean(_args[0].Eval(context).AsBoolean());
-            case XFn.Not: return XValue.Boolean(!_args[0].Eval(context).AsBoolean());
+            case XFn.Boolean: return XValue.Boolean(_args[0].EvalBoolean(context));
+            case XFn.Not: return XValue.Boolean(!_args[0].EvalBoolean(context));
             case XFn.True: return XValue.True;
             case XFn.False: return XValue.False;
             case XFn.Lang: return XValue.Boolean(Lang(context.Node, Str(context, 0)));
@@ -134,6 +134,15 @@ internal sealed class XFunctionCall : XExpr
     }
 
     private string Str(in XContext context, int index) => _args[index].Eval(context).AsString();
+
+    // Attribute and literal arguments are read in place, without a node-set or a string copy.
+    private ReadOnlySpan<char> Span(in XContext context, int index)
+    {
+        var arg = _args[index];
+        if (arg is XLiteral literal) return literal.Value;
+        if (XFast.AttributeName(arg) is { } name) return XFast.TryAttribute(context, name, out var value) ? value : default;
+        return Str(context, index);
+    }
 
     // string(), string-length(), normalize-space() default to the context node.
     private string StringArg(in XContext context, int index) =>

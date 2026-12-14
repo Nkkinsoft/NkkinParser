@@ -32,6 +32,9 @@ internal sealed class XNodeTest(XTestKind kind, string localName = "", string pr
     public readonly string Prefix = prefix;
     public readonly ElementNamespace? Namespace = ResolvePrefix(prefix);
 
+    // Attribute names keep their prefix in the DOM (xlink:href, xml:lang).
+    public string QualifiedName => Prefix.Length > 0 ? Prefix + ":" + LocalName : LocalName;
+
     public static readonly XNodeTest AnyNode = new(XTestKind.Node);
 
     private static ElementNamespace? ResolvePrefix(string prefix) => prefix.ToLowerInvariant() switch
@@ -40,8 +43,10 @@ internal sealed class XNodeTest(XTestKind kind, string localName = "", string pr
         "html" or "xhtml" or "h" => ElementNamespace.Html,
         "svg" => ElementNamespace.Svg,
         "math" or "mathml" or "m" => ElementNamespace.MathMl,
-        _ => throw new XPathException($"Unknown namespace prefix '{prefix}'. Known prefixes: html, svg, math."),
+        _ => null, // other prefixes (xlink, xml) only name attributes; on elements they match nothing
     };
+
+    private bool KnownElementPrefix => Prefix.Length == 0 || Namespace is not null;
 
     // The principal node type is attribute on the attribute axis and element everywhere else.
     public bool Matches(Node node, bool attributeAxis)
@@ -57,7 +62,7 @@ internal sealed class XNodeTest(XTestKind kind, string localName = "", string pr
             case XTestKind.ProcessingInstruction:
                 return false;
         }
-        if (attributeAxis || node is not Element element) return false;
+        if (attributeAxis || node is not Element element || !KnownElementPrefix) return false;
         if (Namespace is { } ns && element.Namespace != ns) return false;
         return Kind != XTestKind.Name || string.Equals(element.TagName, LocalName, StringComparison.OrdinalIgnoreCase);
     }
@@ -65,7 +70,8 @@ internal sealed class XNodeTest(XTestKind kind, string localName = "", string pr
     public bool MatchesAttribute(string name) => Kind switch
     {
         XTestKind.Node or XTestKind.AnyName => true,
-        XTestKind.Name => Prefix.Length == 0 && string.Equals(name, LocalName, StringComparison.OrdinalIgnoreCase),
+        XTestKind.Name => string.Equals(name, QualifiedName, StringComparison.OrdinalIgnoreCase),
+        XTestKind.PrefixAny => name.StartsWith(Prefix + ":", StringComparison.OrdinalIgnoreCase),
         _ => false,
     };
 
@@ -293,46 +299,66 @@ internal static class XPathNodes
         };
     }
 
-    // Document order. Small sets compare ancestor paths; larger ones number the whole tree once.
-    public static void SortAndDedupe(List<XNode> nodes, XPathEvaluation evaluation)
+    // Document order. Small sets compare ancestor paths; larger ones are re-collected by one walk of
+    // the tree, which costs a set of the nodes rather than a numbering of the whole document.
+    public static void SortAndDedupe(List<XNode> nodes)
     {
         if (nodes.Count < 2) return;
-        if (IsSortedUnique(nodes, evaluation)) return;
         if (nodes.Count <= 32)
-            nodes.Sort(CompareByPath);
-        else
         {
-            var order = evaluation.GetOrder(Root(nodes[0].Node));
-            nodes.Sort((a, b) => CompareByOrder(a, b, order));
+            if (IsSortedUnique(nodes)) return;
+            nodes.Sort(CompareByPath);
+            int write = 1;
+            for (int read = 1; read < nodes.Count; read++)
+                if (!nodes[read].Equals(nodes[write - 1])) nodes[write++] = nodes[read];
+            nodes.RemoveRange(write, nodes.Count - write);
+            return;
         }
 
-        int write = 1;
-        for (int read = 1; read < nodes.Count; read++)
-            if (!nodes[read].Equals(nodes[write - 1])) nodes[write++] = nodes[read];
-        nodes.RemoveRange(write, nodes.Count - write);
+        var wanted = new HashSet<XNode>(nodes);
+        bool attributes = false;
+        foreach (var n in nodes) if (n.IsAttribute) { attributes = true; break; }
+        var roots = new List<Node>();
+        foreach (var n in nodes)
+        {
+            var root = Root(n.Node);
+            if (!roots.Contains(root)) roots.Add(root);
+        }
+
+        nodes.Clear();
+        foreach (var root in roots)
+        {
+            Node? node = root;
+            while (node != null)
+            {
+                var key = new XNode(node);
+                if (wanted.Contains(key)) nodes.Add(key);
+                if (attributes && node is Element element)
+                {
+                    for (int i = 0; i < element.Attributes.Count; i++)
+                    {
+                        var attribute = new XNode(element, i);
+                        if (wanted.Contains(attribute)) nodes.Add(attribute);
+                    }
+                }
+
+                Node? next = node.FirstChild;
+                if (next is null)
+                {
+                    while (!ReferenceEquals(node, root) && node!.NextSibling is null) node = node.Parent;
+                    if (node is null || ReferenceEquals(node, root)) break;
+                    next = node.NextSibling;
+                }
+                node = next;
+            }
+        }
     }
 
-    private static bool IsSortedUnique(List<XNode> nodes, XPathEvaluation evaluation)
+    private static bool IsSortedUnique(List<XNode> nodes)
     {
-        if (nodes.Count > 32)
-        {
-            var order = evaluation.GetOrder(Root(nodes[0].Node));
-            for (int i = 1; i < nodes.Count; i++)
-                if (CompareByOrder(nodes[i - 1], nodes[i], order) >= 0) return false;
-            return true;
-        }
         for (int i = 1; i < nodes.Count; i++)
             if (CompareByPath(nodes[i - 1], nodes[i]) >= 0) return false;
         return true;
-    }
-
-    private static int CompareByOrder(XNode a, XNode b, Dictionary<Node, int> order)
-    {
-        if (ReferenceEquals(a.Node, b.Node)) return a.Attr.CompareTo(b.Attr);
-        int x = order.TryGetValue(a.Node, out var ia) ? ia : int.MaxValue;
-        int y = order.TryGetValue(b.Node, out var ib) ? ib : int.MaxValue;
-        if (x != y) return x.CompareTo(y);
-        return CompareByPath(a, b);
     }
 
     public static int CompareByPath(XNode a, XNode b)
@@ -364,26 +390,6 @@ internal static class XPathNodes
         int depth = 0;
         for (var n = node.Parent; n != null; n = n.Parent) depth++;
         return depth;
-    }
-
-    public static Dictionary<Node, int> NumberTree(Node root)
-    {
-        var order = new Dictionary<Node, int>(ReferenceEqualityComparer.Instance);
-        int index = 0;
-        Node? node = root;
-        while (node != null)
-        {
-            order[node] = index++;
-            Node? next = node.FirstChild;
-            if (next is null)
-            {
-                while (node != null && !ReferenceEquals(node, root) && node.NextSibling is null) node = node.Parent;
-                if (node is null || ReferenceEquals(node, root)) break;
-                next = node.NextSibling;
-            }
-            node = next;
-        }
-        return order;
     }
 
     /// <summary>True if <paramref name="node"/> is inside the subtree of <paramref name="ancestor"/> (not equal to it).</summary>

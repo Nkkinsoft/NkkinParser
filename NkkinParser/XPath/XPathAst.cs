@@ -71,21 +71,9 @@ internal readonly struct XContext(XNode node, int position, int size, XPathEvalu
     public readonly XPathEvaluation Evaluation = evaluation;
 }
 
-// State for one evaluation: variables and the document-order numbering (built only when needed).
+// State for one evaluation: the variable values.
 internal sealed class XPathEvaluation(IReadOnlyDictionary<string, object?>? variables)
 {
-    private Node? _orderRoot;
-    private Dictionary<Node, int>? _order;
-
-    public Dictionary<Node, int> GetOrder(Node root)
-    {
-        if (_order is null || !ReferenceEquals(_orderRoot, root))
-        {
-            _order = XPathNodes.NumberTree(root);
-            _orderRoot = root;
-        }
-        return _order;
-    }
 
     public XValue GetVariable(string name)
     {
@@ -117,7 +105,7 @@ internal sealed class XPathEvaluation(IReadOnlyDictionary<string, object?>? vari
     private XValue SetFrom(IEnumerable<XNode> nodes)
     {
         var list = nodes.ToList();
-        XPathNodes.SortAndDedupe(list, this);
+        XPathNodes.SortAndDedupe(list);
         return XValue.Set(list);
     }
 }
@@ -125,6 +113,9 @@ internal sealed class XPathEvaluation(IReadOnlyDictionary<string, object?>? vari
 internal abstract class XExpr
 {
     public abstract XValue Eval(in XContext context);
+
+    // Boolean contexts (predicates, and/or, not()) can often answer without building a node-set.
+    public virtual bool EvalBoolean(in XContext context) => Eval(context).AsBoolean();
 
     // The result type when it is known without evaluating; null when it depends on a variable.
     public virtual XPathValueKind? StaticKind => null;
@@ -180,17 +171,44 @@ internal sealed class XBinary(XOp op, XExpr left, XExpr right) : XExpr
         switch (op)
         {
             case XOp.Or:
-                return left.Eval(context).AsBoolean() || right.Eval(context).AsBoolean() ? XValue.True : XValue.False;
+                return left.EvalBoolean(context) || right.EvalBoolean(context) ? XValue.True : XValue.False;
             case XOp.And:
-                return left.Eval(context).AsBoolean() && right.Eval(context).AsBoolean() ? XValue.True : XValue.False;
+                return left.EvalBoolean(context) && right.EvalBoolean(context) ? XValue.True : XValue.False;
             case XOp.Add: return XValue.Number(left.Eval(context).AsNumber() + right.Eval(context).AsNumber());
             case XOp.Sub: return XValue.Number(left.Eval(context).AsNumber() - right.Eval(context).AsNumber());
             case XOp.Mul: return XValue.Number(left.Eval(context).AsNumber() * right.Eval(context).AsNumber());
             case XOp.Div: return XValue.Number(left.Eval(context).AsNumber() / right.Eval(context).AsNumber());
             case XOp.Mod: return XValue.Number(Mod(left.Eval(context).AsNumber(), right.Eval(context).AsNumber()));
             default:
+                // @name = 'value' and friends: read the attribute in place instead of building a node-set.
+                if (_leftAttribute is not null)
+                {
+                    if (!XFast.TryAttribute(context, _leftAttribute, out var value)) return XValue.False;
+                    return XValue.Boolean(CompareSpan(op, value, right.Eval(context)));
+                }
+                if (_rightAttribute is not null)
+                {
+                    if (!XFast.TryAttribute(context, _rightAttribute, out var value)) return XValue.False;
+                    return XValue.Boolean(CompareSpan(Swap(op), value, left.Eval(context)));
+                }
                 return XValue.Boolean(Compare(op, left.Eval(context), right.Eval(context)));
         }
+    }
+
+    public override bool EvalBoolean(in XContext context) =>
+        op <= XOp.Gte ? Eval(context).Num != 0 : Eval(context).AsBoolean();
+
+    private readonly string? _leftAttribute = op >= XOp.Eq && op <= XOp.Gte && IsAtomic(right) ? XFast.AttributeName(left) : null;
+    private readonly string? _rightAttribute = op >= XOp.Eq && op <= XOp.Gte && IsAtomic(left) ? XFast.AttributeName(right) : null;
+
+    private static bool IsAtomic(XExpr e) => e.StaticKind is XPathValueKind.String or XPathValueKind.Number;
+
+    // One attribute node compared with a string or number (the other operand is never a boolean here).
+    private static bool CompareSpan(XOp op, ReadOnlySpan<char> value, XValue other)
+    {
+        if (other.Kind == XPathValueKind.Number) return CompareNumbers(op, XPathConvert.StringToNumber(value), other.Num);
+        if (op is XOp.Eq or XOp.Neq) return (op == XOp.Eq) == value.SequenceEqual(other.AsString());
+        return CompareNumbers(op, XPathConvert.StringToNumber(value), other.AsNumber());
     }
 
     // XPath mod truncates like C#'s % on doubles (the result has the sign of the dividend).
@@ -282,12 +300,43 @@ internal sealed class XUnion(XExpr[] parts) : XExpr
     public override XPathValueKind? StaticKind => XPathValueKind.NodeSet;
     public override bool DependsOnPosition => parts.Any(p => p.DependsOnPosition);
 
+    private static List<XNode> Merge(List<XNode> a, List<XNode> b)
+    {
+        if (a.Count == 0) return b;
+        if (b.Count == 0) return a;
+        if (a.Count + b.Count > 32)
+        {
+            // Comparing siblings by path is linear in their distance; one ordering walk is cheaper.
+            var all = new List<XNode>(a.Count + b.Count);
+            all.AddRange(a);
+            all.AddRange(b);
+            XPathNodes.SortAndDedupe(all);
+            return all;
+        }
+        var merged = new List<XNode>(a.Count + b.Count);
+        int i = 0, j = 0;
+        while (i < a.Count && j < b.Count)
+        {
+            int c = XPathNodes.CompareByPath(a[i], b[j]);
+            if (c < 0) merged.Add(a[i++]);
+            else if (c > 0) merged.Add(b[j++]);
+            else { merged.Add(a[i++]); j++; }
+        }
+        while (i < a.Count) merged.Add(a[i++]);
+        while (j < b.Count) merged.Add(b[j++]);
+        return merged;
+    }
+
     public override XValue Eval(in XContext context)
     {
-        var all = new List<XNode>();
-        foreach (var part in parts) all.AddRange(part.Eval(context).AsNodeSet("The | operator"));
-        XPathNodes.SortAndDedupe(all, context.Evaluation);
-        return XValue.Set(all);
+        // Each operand is already sorted, so merge them instead of sorting the concatenation.
+        List<XNode>? result = null;
+        foreach (var part in parts)
+        {
+            var nodes = part.Eval(context).AsNodeSet("The | operator");
+            result = result is null ? nodes : Merge(result, nodes);
+        }
+        return XValue.Set(result!);
     }
 }
 
@@ -340,7 +389,7 @@ internal sealed class XStep(XAxis axis, XNodeTest test, XExpr[] predicates)
                 output.AddRange(scratch);
         }
 
-        if (!sorted) XPathNodes.SortAndDedupe(output, evaluation);
+        if (!sorted) XPathNodes.SortAndDedupe(output);
         return output;
     }
 
@@ -364,10 +413,17 @@ internal sealed class XStep(XAxis axis, XNodeTest test, XExpr[] predicates)
             }
 
             int size = nodes.Count, write = 0;
+            bool positional = predicate.IsPositionalPredicate;
             for (int i = 0; i < size; i++)
             {
-                var value = predicate.Eval(new XContext(nodes[i], i + 1, size, evaluation));
-                bool keep = value.Kind == XPathValueKind.Number ? value.Num == i + 1 : value.AsBoolean();
+                var context = new XContext(nodes[i], i + 1, size, evaluation);
+                bool keep;
+                if (!positional) keep = predicate.EvalBoolean(context);
+                else
+                {
+                    var value = predicate.Eval(context);
+                    keep = value.Kind == XPathValueKind.Number ? value.Num == i + 1 : value.AsBoolean();
+                }
                 if (keep) nodes[write++] = nodes[i];
             }
             nodes.RemoveRange(write, size - write);
@@ -386,6 +442,33 @@ internal sealed class XPath(XExpr? start, bool absolute, XStep[] steps) : XExpr
 
     public override XPathValueKind? StaticKind => XPathValueKind.NodeSet;
     public override bool DependsOnPosition => Start?.DependsOnPosition ?? false;
+
+    // Set for a bare relative @name step: the fast paths read the attribute directly.
+    public string? AttributeName { get; } =
+        !absolute && start is null && steps.Length == 1 && steps[0].Axis == XAxis.Attribute
+        && steps[0].Test.Kind == XTestKind.Name && steps[0].Predicates.Length == 0
+            ? steps[0].Test.QualifiedName : null;
+
+    public override bool EvalBoolean(in XContext context)
+    {
+        if (AttributeName is not null) return XFast.TryAttribute(context, AttributeName, out _);
+        // One step without predicates (a, *, text(), .//a): stop at the first hit.
+        if (!Absolute && Start is null && Steps.Length == 1 && Steps[0].Predicates.Length == 0 && !context.Node.IsAttribute)
+        {
+            var step = Steps[0];
+            var node = context.Node.Node;
+            switch (step.Axis)
+            {
+                case XAxis.Child:
+                    for (var c = node.FirstChild; c != null; c = c.NextSibling)
+                        if (step.Test.Matches(c, false)) return true;
+                    return false;
+                case XAxis.Parent:
+                    return node.Parent is { } p && step.Test.Matches(p, false);
+            }
+        }
+        return Eval(context).AsBoolean();
+    }
 
     public override XValue Eval(in XContext context)
     {
@@ -414,5 +497,18 @@ internal sealed class XFilter(XExpr primary, XExpr[] predicates) : XExpr
         var nodes = new List<XNode>(primary.Eval(context).AsNodeSet("A predicate"));
         XStep.ApplyPredicates(nodes, predicates, context.Evaluation);
         return XValue.Set(nodes);
+    }
+}
+
+internal static class XFast
+{
+    public static string? AttributeName(XExpr expression) => expression is XPath path ? path.AttributeName : null;
+
+    public static bool TryAttribute(in XContext context, string name, out ReadOnlySpan<char> value)
+    {
+        if (!context.Node.IsAttribute && context.Node.Node is Element element)
+            return element.Attributes.TryGetSpan(name, out value);
+        value = default;
+        return false;
     }
 }
