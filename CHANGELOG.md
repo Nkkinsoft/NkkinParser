@@ -2,6 +2,24 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## Unreleased
+
+Faster parsing with a third less memory, and real-page benchmarks. No API changes, and the output is identical to 3.1.0 (checked on 29 real pages and 4,000 random documents and fragments).
+
+### Changed
+
+- **Parsing allocates about 33% less and runs 10–20% faster on real pages** (29 pages, 5.9 MB: 45.0 → 30.0 MB per pass, parse + selectors 114 → 89 ms). Attributes are read into a reused scratch collection and stored at their exact size, an element creates its attribute collection only when it has attributes, text is decoded and normalized in one pass into a single string, and the block-edge whitespace pass visits only the parents of text that can need it instead of the whole tree.
+
+### Added
+
+- **Real-page benchmarks** (`RealPageBenchmark`, `RealPageStreamingBenchmark`): parse, parse bytes, parse + selectors and parse + serialize against AngleSharp, HtmlAgilityPack (with Fizzler) and HtmlKit's tokenizer, on a corpus named by `NKKIN_CORPUS`. The benchmark app also has `alloc` (allocation cross-check) and `verify` (selector counts per library) modes.
+- **`tools/BrowserBaseline`**: an optional Playwright tool that times Chromium's parser on the same pages and compares its selector counts with NkkinParser's.
+
+### Fixed
+
+- `TextNormalizer.NormalizeIntoSpan` corrupted text runs of 16 or more characters.
+- `HtmlTokenizer.GetAttributes` now clears the collection for a token too short to hold attributes.
+
 ## 3.1.0
 
 Fragment parsing, and tree construction that matches browsers in many more cases. No breaking changes: code built against 3.0.0 runs unchanged (package validation checks this against the 3.0.0 package).
