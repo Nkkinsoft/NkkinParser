@@ -57,6 +57,13 @@ var hrefs = document.SelectValues("//a[starts-with(@href, 'https')]/@href");
 double n  = document.EvaluateXPath("count(//img[not(@alt)])").AsNumber();
 ```
 
+CSS queries straight from the text, without building a DOM:
+
+```csharp
+var hrefs = HtmlStreamQuery.SelectAttributeValues(html, "a[href]", "href");
+var price = HtmlStreamQuery.QuerySelector(html, "#product .price");   // stops at the first match
+```
+
 Streaming without a DOM:
 
 ```csharp
@@ -75,6 +82,7 @@ await foreach (var node in HtmlParser.ParseAsync(stream, cancellationToken)) { /
 - **Encoding detection** from the BOM, the HTTP charset and `<meta charset>`, in browser order; `latin1`/`iso-8859-1`/`ascii` decode as windows-1252, as in browsers.
 - **Selectors:** type, `*`, `#id`, `.class` (with CSS escapes such as `.md\:flex`), all attribute operators (with `i`), combinators (` `, `>`, `+`, `~`), lists, `:is()`, `:where()`, `:has()`, `:not()`, `:scope`, `:first-child`, `:last-child`, `:only-child`, `:nth-child(An+B [of S])`, `:nth-last-child()`, the `-of-type` family, `:empty`, `:root`, `:checked`, `:disabled`, `:enabled`, `:required`, `:optional`, `:read-only`, `:read-write`, `:placeholder-shown`, `:link`/`:any-link`, and the jQuery-style `:contains("text")`. Unsupported pseudo-classes match nothing.
 - **XPath 1.0:** every axis, predicates, unions, variables and the core function library (checked against `System.Xml`), plus `ends-with`, `lower-case`, `upper-case` and `has-class`; `SelectNodes`, `SelectSingleNode`, `SelectElements`, `SelectValues`, `EvaluateXPath` and `XPathExpression.Compile`.
+- **CSS queries on the token stream:** `HtmlStreamQuery` (`QuerySelectorAll`, `QuerySelector`, `Count`, `SelectAttributeValues`, `ForEach`) keeps only the open elements, so it runs in a few dozen KB whatever the page size and stops at the first match when asked.
 - **DOM API:** `Id`, `ClassList`, `GetAttribute`/`SetAttribute`/`RemoveAttribute`, `AddClass`/`RemoveClass`, `Children`, `Closest`, `Matches`, `Descendants()`, `AppendChild`/`InsertBefore`/`Remove`/`ReplaceWith`/`CloneNode`, `Document.Title`/`Head`/`Body`/`CreateElement`, `ResolveUrl()` (honours `<base href>`), and `ToPlainText()`.
 - **Robust on untrusted input:** iterative tree walks (100,000-level nesting is fine), bounded selector cache, response-size cap in `HtmlLoader`, seeded fuzz tests.
 - **Opt-in node pooling** (`new HtmlParser(html, enableNodePooling: true)`) for parse loops; do not read the tree after disposing the parser in that mode.

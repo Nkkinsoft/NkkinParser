@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/). There were no t
 ### Added
 
 - **XPath 1.0** (`NkkinParser.XPath`): `SelectNodes`, `SelectSingleNode`, `SelectElements`, `SelectValues` and `EvaluateXPath` on any node, and `XPathExpression.Compile` for reuse and `$variables`. All 13 axes, predicates, unions and the 27 core functions, checked against `System.Xml`'s engine; names match case-insensitively as in HTML, `svg:`/`math:` prefixes select foreign elements, and `ends-with`, `lower-case`, `upper-case` and `has-class` are added. On the selector benchmark document it runs 2 to 20 times faster than HtmlAgilityPack's `SelectNodes` and allocates less.
+- **CSS queries on the token stream** (`HtmlStreamQuery`): `QuerySelectorAll`, `QuerySelector`, `Count`, `SelectAttributeValues` and `ForEach` answer a selector straight from the HTML text, keeping only the open elements (and earlier siblings when the selector needs them). Results match the full parser on well-formed pages; selectors that need later content throw `NotSupportedException`. Listing a page's links runs about 12 times faster than HtmlAgilityPack and AngleSharp with 76 KB allocated, and `QuerySelector` stops reading at its match.
 
 ## 3.1.0
 
