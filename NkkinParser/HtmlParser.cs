@@ -129,9 +129,11 @@ public sealed partial class HtmlParser : IDisposable
         return ParseFragment(html, contextTagName, ns);
     }
 
-    internal static List<Node> ParseFragment(string html, string contextTagName, ElementNamespace contextNamespace)
+    internal static List<Node> ParseFragment(string html, string contextTagName, ElementNamespace contextNamespace, bool quirks = false)
     {
         using var parser = new HtmlParser(html ?? string.Empty);
+        // The fragment algorithm takes the quirks mode of the context element's document.
+        if (quirks) parser._quirks = Quirks.Full;
         return parser.ParseFragmentCore(contextTagName, contextNamespace);
     }
 
@@ -487,6 +489,15 @@ public sealed partial class HtmlParser : IDisposable
 
         if (_context is null) _quirks = QuirksFor(name, publicId, systemId, forceQuirks);
         _mode = Mode.BeforeHtml;
+    }
+
+    // Used by HtmlStreamQuery, which follows the tree without a parser of its own: whether a DOCTYPE
+    // token (its text from "<!DOCTYPE" up to the first '>') puts the document in full quirks mode.
+    internal static bool DoctypeIsFullQuirks(ReadOnlySpan<char> raw)
+    {
+        using var parser = new HtmlParser(string.Empty);
+        parser.ReadDoctype(raw, out var name, out var publicId, out var systemId, out bool forceQuirks);
+        return QuirksFor(name, publicId, systemId, forceQuirks) == Quirks.Full;
     }
 
     // The DOCTYPE states of the tokenizer, run over the token's text ("<!DOCTYPE" up to the first '>').
