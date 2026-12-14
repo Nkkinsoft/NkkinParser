@@ -11,17 +11,15 @@ namespace NkkinParser.Tests;
 /// HTML5LIB_DIR at a folder of .dat files to enable it. HTML5LIB_MIN (0-100) sets a pass-rate
 /// floor and HTML5LIB_REPORT writes the failing cases to a file.
 ///
-/// The comparison is deliberately structural: this parser collapses/trims text whitespace and has
-/// limited foreign-content (svg/math) support, no frameset or doctype-id support, so cases that need
-/// those are skipped and text is compared with whitespace normalised on both sides.
+/// Every file runs, frameset, plaintext, processing instructions and doctype ids included. Only
+/// the "#script-on" variants are skipped: the parser runs with scripting disabled, so it follows
+/// the "#script-off" expectations (noscript content is markup). Text is compared with whitespace
+/// normalised on both sides, because this parser collapses whitespace runs by design.
 /// </summary>
 public class Html5LibConformanceTests
 {
     private readonly ITestOutputHelper _output;
     public Html5LibConformanceTests(ITestOutputHelper output) => _output = output;
-
-    private static readonly string[] SkippedInputs =
-        { "<frameset", "<plaintext", "<isindex", "<image", "<menuitem" };
 
     private static readonly Regex Ws = new(@"\s+", RegexOptions.Compiled);
 
@@ -32,10 +30,7 @@ public class Html5LibConformanceTests
         foreach (var path in Directory.GetFiles(dir, "*.dat").OrderBy(p => p, StringComparer.Ordinal))
         {
             string name = Path.GetFileName(path);
-            if (name.StartsWith("scripted") || name.StartsWith("domjs") || name.Contains("foreign-fragment") || name.Contains("namespace")
-                || name.Contains("plain-text")
-                || name.Contains("pending") || name.StartsWith("isindex") || name.StartsWith("menuitem") || name.StartsWith("ruby") || name.StartsWith("processing-instructions"))
-                continue;
+            if (name.StartsWith("scripted")) continue; // needs a script engine
 
             var lines = File.ReadAllText(path).Replace("\r\n", "\n").Split('\n');
             int i = 0, index = 0;
@@ -64,8 +59,6 @@ public class Html5LibConformanceTests
                 if (scriptOn) continue;
                 string input = string.Join("\n", data);
                 string expected = string.Join("\n", doc);
-                if (SkippedInputs.Any(s => input.Contains(s, StringComparison.OrdinalIgnoreCase))) continue;
-                if (expected.Contains("<!DOCTYPE") && expected.Contains('"')) continue; // doctype ids not modelled
                 yield return new Case(name, index, input, expected, fragment);
             }
         }
@@ -115,9 +108,13 @@ public class Html5LibConformanceTests
         return string.Join("\n", result);
     }
 
-    // The data files show namespaced attributes as "xlink href" rather than "xlink:href".
-    private static string DisplayAttribute(string name) =>
-        name.StartsWith("xlink:") || name.StartsWith("xml:") || name.StartsWith("xmlns:") ? name.Replace(':', ' ') : name;
+    // The data files show the attributes that foreign content puts in a namespace as "xlink href"
+    // rather than "xlink:href". Other names with a colon (and every name on an HTML element) stay as they are.
+    private static string DisplayAttribute(Element e, string name) =>
+        e.Namespace != ElementNamespace.Html && name is "xlink:actuate" or "xlink:arcrole" or "xlink:href" or "xlink:role"
+            or "xlink:show" or "xlink:title" or "xlink:type" or "xml:lang" or "xml:space" or "xmlns:xlink"
+            ? name.Replace(':', ' ')
+            : name;
 
     private static string Dump(Document doc) => Dump(doc.ChildNodes.ToList());
 
@@ -132,7 +129,13 @@ public class Html5LibConformanceTests
             string pad = new string(' ', depth * 2);
             switch (node)
             {
-                case Doctype d: sb.Append("| ").Append(pad).Append("<!DOCTYPE ").Append(d.Name).Append(">\n"); break;
+                case Doctype d:
+                    sb.Append("| ").Append(pad).Append("<!DOCTYPE ").Append(d.Name);
+                    if (d.PublicId.Length > 0 || d.SystemId.Length > 0)
+                        sb.Append(" \"").Append(d.PublicId).Append("\" \"").Append(d.SystemId).Append('"');
+                    sb.Append(">\n");
+                    break;
+                case ProcessingInstruction pi: sb.Append("| ").Append(pad).Append("<?").Append(pi.Target).Append(' ').Append(pi.Data).Append("?>\n"); break;
                 case Comment c: sb.Append("| ").Append(pad).Append("<!-- ").Append(c.Data).Append(" -->\n"); break;
                 case Text t: sb.Append("| ").Append(pad).Append('"').Append(t.Data).Append("\"\n"); break;
                 case Element e:
@@ -140,9 +143,9 @@ public class Html5LibConformanceTests
                     sb.Append("| ").Append(pad).Append('<').Append(prefix).Append(e.TagName).Append(">\n");
                     var attrs = new List<(string, string)>();
                     for (int a = 0; a < e.Attributes.Count; a++)
-                        attrs.Add((e.Attributes.GetNameAt(a), e.Attributes.GetValueSpanAt(a).ToString()));
+                        attrs.Add((DisplayAttribute(e, e.Attributes.GetNameAt(a)), e.Attributes.GetValueSpanAt(a).ToString()));
                     foreach (var (n, v) in attrs.OrderBy(x => x.Item1, StringComparer.Ordinal))
-                        sb.Append("| ").Append(pad).Append("  ").Append(DisplayAttribute(n)).Append("=\"").Append(v).Append("\"\n");
+                        sb.Append("| ").Append(pad).Append("  ").Append(n).Append("=\"").Append(v).Append("\"\n");
                     int childDepth = depth + 1;
                     if (e.TagName == "template" && e.Namespace == ElementNamespace.Html)
                     {
