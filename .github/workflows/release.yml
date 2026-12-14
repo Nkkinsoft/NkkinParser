@@ -1,0 +1,91 @@
+name: Release
+
+# Pushing a tag such as v3.2.0 tests, packs and publishes NkkinParser to nuget.org, then creates
+# a GitHub release with the packages attached. The tag must match <Version> in
+# NkkinParser/NkkinParser.csproj. Running the workflow by hand (Actions > Release > Run workflow)
+# does everything except publishing, so the packages can be checked first.
+#
+# Needs one repository secret, NUGET_API_KEY: a nuget.org API key with "Push new packages and
+# package versions" scope for the NkkinParser package.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to create the GitHub release
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # Source Link and the package's repository commit come from git
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Read the package version
+        id: version
+        run: |
+          version=$(dotnet msbuild NkkinParser/NkkinParser.csproj -getProperty:Version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Package version: $version"
+          if [[ "$GITHUB_REF_TYPE" == "tag" && "${GITHUB_REF_NAME#v}" != "$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match <Version>$version</Version> in NkkinParser/NkkinParser.csproj."
+            exit 1
+          fi
+
+      - name: Build and test (net10.0 and net11.0)
+        run: dotnet test -c Release
+
+      - name: Pack (validates the public API against the baseline version)
+        run: dotnet pack NkkinParser/NkkinParser.csproj -c Release -o artifacts
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nuget-packages
+          path: artifacts/*
+          if-no-files-found: error
+
+      - name: Publish to nuget.org
+        if: github.ref_type == 'tag'
+        env:
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          if [ -z "$NUGET_API_KEY" ]; then
+            echo "::error::The NUGET_API_KEY repository secret is not set."
+            exit 1
+          fi
+          # Pushing the .nupkg also pushes the .snupkg next to it to the symbol server.
+          dotnet nuget push "artifacts/*.nupkg" --api-key "$NUGET_API_KEY" \
+            --source https://api.nuget.org/v3/index.json --skip-duplicate
+
+      - name: Create the GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # Release notes: this version's section of CHANGELOG.md, up to the next "## " heading.
+          awk -v v="$VERSION" '
+            $0 == "## " v { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md)." > release-notes.md
+          fi
+          prerelease=""
+          if [[ "$VERSION" == *-* ]]; then prerelease="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" artifacts/*.nupkg artifacts/*.snupkg \
+            --title "NkkinParser $VERSION" --notes-file release-notes.md --verify-tag $prerelease

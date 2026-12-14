@@ -17,10 +17,12 @@
   <PropertyGroup>
     <!-- Package metadata -->
     <PackageId>NkkinParser</PackageId>
+    <Title>NkkinParser</Title>
     <Version>3.1.0</Version>
     <PackageReleaseNotes>3.1.0: adds fragment parsing (HtmlParser.ParseFragment and an Element.InnerHtml setter, as innerHTML in browsers); fixes &lt;/template&gt; leaving inner elements open, table parts inside templates, column groups, nested forms and selects, formatting end tags across tables, and legacy void elements (html5lib 93.6%, fragments 92%). No breaking changes from 3.0.0. 3.0.0: adds net11.0 next to net10.0; QuerySelectorAll returns ImmutableArray&lt;Element&gt; (breaking: use .Length). See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <Authors>Nkkinsoft</Authors>
     <Owners>Nkkinsoft</Owners>
+    <Copyright>Copyright (c) 2026 Nkkinsoft</Copyright>
     <Description>Fast, low-allocation HTML5 parser and CSS selector engine for .NET 10/11 that builds a browser-like DOM from real-world markup: WHATWG tree construction with the adoption agency algorithm, tables, templates, inline SVG/MathML, the full entity table and encoding detection, plus fragment parsing (innerHTML). Compiled and cached selectors with an optional document index, a DOM-free pull parser, async streaming, HtmlLoader for URLs, optional node pooling, and zero third-party dependencies. Trim-safe and AOT-compatible.</Description>
     <PackageTags>html;html5;dom-manipulation;html-parser;parser;dom;whatwg;css-selector;selectors;query-selector;web-scraping;scraping;svg;mathml;streaming;low-allocation;performance;span;dotnet10;dotnet11;aot;trimmable;innerhtml;fragment</PackageTags>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
