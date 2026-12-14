@@ -232,6 +232,31 @@ sanitizer.SanitizeChildren(document.Body!);                 // or clean a parsed
 
 Allow-list based and safe by default: formatting, structure, tables, links and images are kept; script, style, iframes, objects, forms, `<svg>`/`<math>`, comments and every `on*` attribute go; URLs must be relative or use `http`, `https`, `mailto` or `tel` (checked the way browsers read them, after entities, tabs and control characters); `style` keeps only listed properties whose values load nothing (no `url()`, `expression()`, escapes or comments); `target` links get `rel="noopener noreferrer"`. The input goes through the same HTML5 parser, and the output is checked to parse back to the same tree, so mutation XSS through misnested markup cannot slip a second meaning past it. The tests run 85 known XSS vectors (OWASP, html5sec, mutation XSS) and 35,000 random tag soups. With default settings it is about 3.4 times faster than Ganss.Xss HtmlSanitizer and allocates a quarter of the memory.
 
+### Extracting tables, links and metadata
+
+```csharp
+using NkkinParser.Extraction;
+
+foreach (var table in document.ExtractTables())          // rowspan/colspan expanded into a full grid
+{
+    Console.WriteLine(string.Join(" | ", table.Headers)); // from thead, or leading rows of <th>
+    foreach (var row in table.ToDictionaries()) Console.WriteLine(row["Price"]);
+    File.WriteAllText("table.csv", table.ToCsv());
+}
+
+foreach (var link in document.ExtractLinks())             // a/area, absolute via <base href> and BaseUri
+    if (!link.IsNoFollow && link.IsExternalTo(document.BaseUri!)) Console.WriteLine($"{link.Text} -> {link.Url}");
+
+var images = document.ExtractImages();                    // src, srcset candidates, alt, width/height
+
+var meta = document.ExtractMetadata();
+Console.WriteLine($"{meta.Title} | {meta.Description} | {meta.CanonicalUrl} | {meta.Image}");
+string? card = meta.Twitter.GetValueOrDefault("twitter:card");
+var product = meta.FindJsonLd("Product").FirstOrDefault(); // JSON-LD, @graph and nested objects searched
+```
+
+`PageMetadata` falls back the way crawlers do (title from `<title>`, then `og:title`, then `twitter:title`; description from the `description` meta, then Open Graph, then Twitter) and also gives the language, charset, author, keywords, robots, published and modified dates, icons, RSS/Atom feeds, `hreflang` alternates and every `og:*` value. JSON-LD blocks that are not valid JSON are skipped.
+
 ### Object pooling for parse loops
 
 ```csharp
