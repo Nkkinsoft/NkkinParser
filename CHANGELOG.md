@@ -2,6 +2,38 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## Unreleased
+
+Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing speed and allocations are unchanged on the benchmarks.
+
+### Added
+
+- **`ProcessingInstruction` node** (`NodeType.ProcessingInstruction`, with `Target` and `Data`): `<?php echo 1 ?>` is now a processing instruction, as the current standard specifies; it serializes as `<?target data?>`. An `xml` or `xml-stylesheet` target stays a comment.
+- **`Doctype.PublicId` and `Doctype.SystemId`**: the legacy identifiers are kept and serialized, and they decide quirks mode as in browsers.
+- **Frameset documents**: `<frameset>`, `<frame>` and `<noframes>` build the frameset tree (such a document has no `<body>`, so `Document.Body` is `null`).
+- **`<plaintext>`**: everything after it is text.
+- **`<selectedcontent>`**: a single-choice `<select>` copies its selected option's content into its `<selectedcontent>` element, as browsers do.
+
+### Changed
+
+- **Comments and processing instructions after `</body>` or `</html>`** go where the standard puts them: inside `<html>` after `</body>`, and at the document level after `</html>` (they used to be appended to the body).
+- **`<?...>` markup** was a comment node; it is now a `ProcessingInstruction` (see above). Code that looked for these as `Comment` nodes needs to check for the new type.
+- **Documents without a doctype are in quirks mode**, so a `<table>` no longer closes an open `<p>` there, as in browsers. Add `<!DOCTYPE html>` for standards mode.
+- **`<noscript>` in the head** is parsed as markup (the parser works with scripting disabled), so `<head><noscript><link></noscript>` keeps the link in the head.
+- **Select parsing follows the 2025 update of the standard**: `<select>` content is parsed as ordinary markup, so a `<div>` or `<button>` inside a select is kept, and `<hr>` is allowed.
+
+### Fixed
+
+- Foreign content (`<svg>`, `<math>`) inside tables, scope boundaries at MathML and SVG integration points, `<font color>` leaving SVG, and `xlink:`/`xml:` attributes only being namespaced where the standard says.
+- A `<form>` directly inside a table, `<button>` closing an open button, `</br>` acting as `<br>`, whitespace and text inside tables (foster parenting of non-whitespace runs), and active formatting elements reconstructed before whitespace.
+- `<basefont>`, `<bgsound>`, `<link>`, `<meta>`, `<style>`, `<script>`, `<title>`, `<template>` and `<noframes>` after `</head>` go into the head; a second doctype is ignored; `<!--x--` at the end of the input keeps the right comment text; U+0000 becomes U+FFFD in comments, processing instructions, foreign content and raw-text fragments.
+- Template fragments (`ParseFragment(html, "template")`) allow nested forms, as the reference parsers do.
+- **Deep nesting is linear again**: 50,000 nested `<b>` tags took about 4 s (10 s with text between them) and 20,000 nested tables about 9 s; both now take a few milliseconds.
+
+### Known limits
+
+- The standard still builds some trees that no serializer can round-trip: a formatting element (`<a>`, `<nobr>`) nested in another of the same name across an open `<table>` or `<select>`, and the text after `<plaintext>`. Long fuzz runs (`FUZZ_ITER=20000`) find such inputs; browsers build the same trees.
+
 ## 3.1.0
 
 Fragment parsing, and tree construction that matches browsers in many more cases. No breaking changes: code built against 3.0.0 runs unchanged (package validation checks this against the 3.0.0 package).
