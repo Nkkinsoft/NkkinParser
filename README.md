@@ -206,6 +206,23 @@ HtmlStreamQuery.ForEach(html, "article h2 > a", m =>
 
 The tree is followed with the usual HTML rules (implied `html`/`head`/`body`/`tbody`/`tr`, auto-closing `p`/`li`/cells/options, void elements, inline SVG and MathML, inert templates) and checked against the full parser in the tests; badly misnested markup (formatting tags crossing blocks, content foster-parented out of tables) can still match differently. Selectors that need content after the element (`:has()`, `:empty`, `:last-child`, `:only-child`, `:nth-last-child()`, `:last-of-type`, `:only-of-type`, `:contains()`, `:placeholder-shown`) throw `NotSupportedException`. On a 5,000-block page, listing the links takes 3.1 ms and 76 KB against 38 ms and 20 MB for HtmlAgilityPack (parse + XPath) and 37 ms and 10 MB for AngleSharp, and finding one element near the top takes 14 µs.
 
+### Sanitizing untrusted HTML
+
+```csharp
+using NkkinParser.Sanitization;
+
+string safe = HtmlSanitizer.SanitizeHtml(userComment);      // default allow-lists, shared instance
+
+var sanitizer = new HtmlSanitizer { BaseUri = new Uri("https://site.test/"), AllowDataImages = true };
+sanitizer.AllowedTags.Remove("img");                        // every list is an editable set
+sanitizer.AllowedAttributes.Add("data-id");
+sanitizer.AllowedSchemes.Add("ftp");
+string cleaned = sanitizer.Sanitize(html);                  // configure once, then share across threads
+sanitizer.SanitizeChildren(document.Body!);                 // or clean a parsed tree in place
+```
+
+Allow-list based and safe by default: formatting, structure, tables, links and images are kept; script, style, iframes, objects, forms, `<svg>`/`<math>`, comments and every `on*` attribute go; URLs must be relative or use `http`, `https`, `mailto` or `tel` (checked the way browsers read them, after entities, tabs and control characters); `style` keeps only listed properties whose values load nothing (no `url()`, `expression()`, escapes or comments); `target` links get `rel="noopener noreferrer"`. The input goes through the same HTML5 parser, and the output is checked to parse back to the same tree, so mutation XSS through misnested markup cannot slip a second meaning past it. The tests run 85 known XSS vectors (OWASP, html5sec, mutation XSS) and 35,000 random tag soups. With default settings it is about 3.4 times faster than Ganss.Xss HtmlSanitizer and allocates a quarter of the memory.
+
 ### Object pooling for parse loops
 
 ```csharp
