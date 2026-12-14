@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an API, a selector or a capability.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you are trying to do
+      description: The task, and what makes it hard with NkkinParser today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The API or behaviour you have in mind. A code sample helps.
+      render: csharp
+  - type: textarea
+    id: other-libraries
+    attributes:
+      label: How other libraries do it
+      description: If you are coming from HtmlAgilityPack or AngleSharp, the code you use there.
+      render: csharp

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Migration guide from HtmlAgilityPack
+    url: https://github.com/Nkkinsoft/NkkinParser/blob/main/docs/migrating-from-htmlagilitypack.md
+    about: API mapping and XPath-to-CSS table.
+  - name: Migration guide from AngleSharp
+    url: https://github.com/Nkkinsoft/NkkinParser/blob/main/docs/migrating-from-anglesharp.md
+    about: API mapping and behaviour differences.

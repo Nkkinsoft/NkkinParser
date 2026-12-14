@@ -1,0 +1,46 @@
+name: Bug report
+description: NkkinParser builds the wrong tree, a selector matches the wrong elements, or something throws or hangs.
+labels: [bug]
+body:
+  - type: textarea
+    id: html
+    attributes:
+      label: HTML input
+      description: The smallest HTML that shows the problem.
+      render: html
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Code
+      description: The NkkinParser calls you made.
+      render: csharp
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: The output, tree or exception (with stack trace).
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: For parsing bugs, the tree a browser builds for the same input is the reference.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: NkkinParser version
+      placeholder: "3.1.0"
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: .NET version and OS
+      placeholder: ".NET 10.0.1 on Windows 11"
