@@ -19,6 +19,9 @@ public sealed class CompiledSelector
         ArgumentNullException.ThrowIfNull(selector);
     }
 
+    // The parsed branches (read by the streaming matcher to check what it can evaluate).
+    internal Selector[] Roots => _roots;
+
     internal CompiledSelector(Selector[] roots)
     {
         _roots = roots;
