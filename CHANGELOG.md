@@ -15,6 +15,7 @@ Tree construction rewritten as the HTML standard's insertion modes. The parser n
 - **Frameset documents**: `<frameset>`, `<frame>` and `<noframes>` build the frameset tree (such a document has no `<body>`, so `Document.Body` is `null`).
 - **`<plaintext>`**: everything after it is text.
 - **`<selectedcontent>`**: a single-choice `<select>` copies its selected option's content into its `<selectedcontent>` element, as browsers do.
+- **XPath 1.0** (`NkkinParser.XPath`): `SelectNodes`, `SelectSingleNode`, `SelectElements`, `SelectValues` and `EvaluateXPath` on any node, and `XPathExpression.Compile` for reuse and `$variables`. All 13 axes, predicates, unions and the 27 core functions, checked against `System.Xml`'s engine; names match case-insensitively as in HTML, `svg:`/`math:` prefixes select foreign elements, and `ends-with`, `lower-case`, `upper-case` and `has-class` are added. On the selector benchmark document it runs 2 to 20 times faster than HtmlAgilityPack's `SelectNodes` and allocates less.
 
 ### Changed
 

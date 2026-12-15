@@ -159,6 +159,21 @@ var index = new NkkinParser.Indexing.DocumentIndex(document);   // one walk: ids
 var cards = document.QuerySelectorAll("div.card > a[href], #search", index);
 ```
 
+### XPath 1.0
+
+```csharp
+using NkkinParser.XPath;   // XPathExpression, XPathValue (the extension methods live in NkkinParser)
+
+var links  = document.SelectNodes("//a[@href]");                    // ImmutableArray<Node>, document order
+var first  = document.SelectSingleNode("//h1");
+var hrefs  = document.SelectValues("//li[has-class('item')]/a/@href"); // attribute values, text()...
+double n   = document.EvaluateXPath("count(//tr[td])").AsNumber();
+var cheap  = XPathExpression.Compile("//li[@data-price < $max]")    // compile once, pass variables
+               .SelectElements(document, new Dictionary<string, object?> { ["max"] = 10 });
+```
+
+The whole XPath 1.0 language: all axes, predicates, unions, variables and the core function library, checked against `System.Xml`'s engine in the tests. It works on the HTML DOM directly, with the method names HtmlAgilityPack uses: names match case-insensitively (`//DIV`), an attribute result is reported as its element in `SelectNodes` (use `SelectValues` for the values), `svg:`/`math:` prefixes select foreign elements, and `ends-with`, `lower-case`, `upper-case` and `has-class` are added for HTML. Template content is inert, as for CSS queries. Expressions are cached process-wide like selectors.
+
 ### Streaming
 
 ```csharp

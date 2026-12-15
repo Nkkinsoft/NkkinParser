@@ -51,6 +51,14 @@ element.InnerHtml = "<b>new</b> content";                         // fragment pa
 var cells = HtmlParser.ParseFragment("<td>1<td>2", "tr");         // detached nodes for a <tr> context
 ```
 
+XPath 1.0, with HtmlAgilityPack's method names:
+
+```csharp
+var rows  = document.SelectNodes("//table[@id='prices']//tr[td]");
+var hrefs = document.SelectValues("//a[starts-with(@href, 'https')]/@href");
+double n  = document.EvaluateXPath("count(//img[not(@alt)])").AsNumber();
+```
+
 Streaming without a DOM:
 
 ```csharp
@@ -68,6 +76,7 @@ await foreach (var node in HtmlParser.ParseAsync(stream, cancellationToken)) { /
 - **All 2,231 HTML named entities**, legacy names without a semicolon, and the attribute ambiguity rule.
 - **Encoding detection** from the BOM, the HTTP charset and `<meta charset>`, in browser order; `latin1`/`iso-8859-1`/`ascii` decode as windows-1252, as in browsers.
 - **Selectors:** type, `*`, `#id`, `.class` (with CSS escapes such as `.md\:flex`), all attribute operators (with `i`), combinators (` `, `>`, `+`, `~`), lists, `:is()`, `:where()`, `:has()`, `:not()`, `:scope`, `:first-child`, `:last-child`, `:only-child`, `:nth-child(An+B [of S])`, `:nth-last-child()`, the `-of-type` family, `:empty`, `:root`, `:checked`, `:disabled`, `:enabled`, `:required`, `:optional`, `:read-only`, `:read-write`, `:placeholder-shown`, `:link`/`:any-link`, and the jQuery-style `:contains("text")`. Unsupported pseudo-classes match nothing.
+- **XPath 1.0:** every axis, predicates, unions, variables and the core function library (checked against `System.Xml`), plus `ends-with`, `lower-case`, `upper-case` and `has-class`; `SelectNodes`, `SelectSingleNode`, `SelectElements`, `SelectValues`, `EvaluateXPath` and `XPathExpression.Compile`.
 - **DOM API:** `Id`, `ClassList`, `GetAttribute`/`SetAttribute`/`RemoveAttribute`, `AddClass`/`RemoveClass`, `Children`, `Closest`, `Matches`, `Descendants()`, `AppendChild`/`InsertBefore`/`Remove`/`ReplaceWith`/`CloneNode`, `Document.Title`/`Head`/`Body`/`CreateElement`, `ResolveUrl()` (honours `<base href>`), and `ToPlainText()`.
 - **Robust on untrusted input:** iterative tree walks (100,000-level nesting is fine), bounded selector cache, response-size cap in `HtmlLoader`, seeded fuzz tests.
 - **Opt-in node pooling** (`new HtmlParser(html, enableNodePooling: true)`) for parse loops; do not read the tree after disposing the parser in that mode.
