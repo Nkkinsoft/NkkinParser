@@ -4,10 +4,12 @@ This project follows [Semantic Versioning](https://semver.org/). There were no t
 
 ## Unreleased
 
-Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing speed and allocations are unchanged on the benchmarks.
+Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a fifth to a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.
 
 ### Added
 
+- **Real-page benchmarks** (`RealPageBenchmark`, `RealPageStreamingBenchmark`): parse, parse bytes, parse + selectors and parse + serialize against AngleSharp, HtmlAgilityPack (with Fizzler) and HtmlKit's tokenizer, on a corpus named by `NKKIN_CORPUS`. The benchmark app also has `alloc` (allocation cross-check) and `verify` (selector counts per library) modes.
+- **`tools/BrowserBaseline`**: an optional Playwright tool that times Chromium's parser on the same pages and compares its selector counts with NkkinParser's.
 - **`ProcessingInstruction` node** (`NodeType.ProcessingInstruction`, with `Target` and `Data`): `<?php echo 1 ?>` is now a processing instruction, as the current standard specifies; it serializes as `<?target data?>`. An `xml` or `xml-stylesheet` target stays a comment.
 - **`Doctype.PublicId` and `Doctype.SystemId`**: the legacy identifiers are kept and serialized, and they decide quirks mode as in browsers.
 - **Frameset documents**: `<frameset>`, `<frame>` and `<noframes>` build the frameset tree (such a document has no `<body>`, so `Document.Body` is `null`).
@@ -16,6 +18,7 @@ Tree construction rewritten as the HTML standard's insertion modes. The parser n
 
 ### Changed
 
+- **Parsing allocates 20–26% less and runs 7–22% faster on real pages** (29 pages, 5.9 MB, against the new tree builder without these changes: parse 45.0 → 33.5 MB and 55 → 51 ms, parse + selectors 47.3 → 35.8 MB and 136 → 106 ms, parse + serialize 56.5 → 44.9 MB and 95 → 79 ms). Attributes are read into a reused scratch collection and stored at their exact size, an element creates its attribute collection only when something asks for it, and text is decoded and collapsed in one pass into a single string (or none, when it is already collapsed). The tree is the same as before these changes on 29 real pages and 4,000 random documents and fragments.
 - **Comments and processing instructions after `</body>` or `</html>`** go where the standard puts them: inside `<html>` after `</body>`, and at the document level after `</html>` (they used to be appended to the body).
 - **`<?...>` markup** was a comment node; it is now a `ProcessingInstruction` (see above). Code that looked for these as `Comment` nodes needs to check for the new type.
 - **Documents without a doctype are in quirks mode**, so a `<table>` no longer closes an open `<p>` there, as in browsers. Add `<!DOCTYPE html>` for standards mode.
@@ -24,6 +27,8 @@ Tree construction rewritten as the HTML standard's insertion modes. The parser n
 
 ### Fixed
 
+- `TextNormalizer.NormalizeIntoSpan` corrupted text runs of 16 or more characters.
+- `HtmlTokenizer.GetAttributes` now clears the collection for a token too short to hold attributes.
 - Foreign content (`<svg>`, `<math>`) inside tables, scope boundaries at MathML and SVG integration points, `<font color>` leaving SVG, and `xlink:`/`xml:` attributes only being namespaced where the standard says.
 - A `<form>` directly inside a table, `<button>` closing an open button, `</br>` acting as `<br>`, whitespace and text inside tables (foster parenting of non-whitespace runs), and active formatting elements reconstructed before whitespace.
 - `<basefont>`, `<bgsound>`, `<link>`, `<meta>`, `<style>`, `<script>`, `<title>`, `<template>` and `<noframes>` after `</head>` go into the head; a second doctype is ignored; `<!--x--` at the end of the input keeps the right comment text; U+0000 becomes U+FFFD in comments, processing instructions, foreign content and raw-text fragments.

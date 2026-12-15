@@ -8,7 +8,7 @@ internal static class FormState
     public static bool IsChecked(Element element)
     {
         if (element.Namespace != ElementNamespace.Html) return false;
-        var attributes = element.Attributes;
+        var attributes = element.ReadAttributes;
         return element.TagName switch
         {
             "input" => attributes.Contains("checked") && InputType(element) is "checkbox" or "radio",
@@ -24,10 +24,10 @@ internal static class FormState
 
     public static bool IsDisabled(Element element)
     {
-        if (element.Attributes.Contains("disabled")) return true;
+        if (element.ReadAttributes.Contains("disabled")) return true;
 
         // An option inside a disabled optgroup is disabled.
-        if (element.TagName == "option" && element.Parent is Element { TagName: "optgroup" } group && group.Attributes.Contains("disabled"))
+        if (element.TagName == "option" && element.Parent is Element { TagName: "optgroup" } group && group.ReadAttributes.Contains("disabled"))
             return true;
 
         if (element.TagName is "optgroup" or "option") return false;
@@ -36,7 +36,7 @@ internal static class FormState
         Element child = element;
         for (var ancestor = element.Parent as Element; ancestor != null; child = ancestor, ancestor = ancestor.Parent as Element)
         {
-            if (ancestor.TagName != "fieldset" || !ancestor.Attributes.Contains("disabled")) continue;
+            if (ancestor.TagName != "fieldset" || !ancestor.ReadAttributes.Contains("disabled")) continue;
             if (child.TagName == "legend" && ReferenceEquals(child, FirstLegend(ancestor))) continue;
             return true;
         }
@@ -55,7 +55,7 @@ internal static class FormState
     public static bool IsReadWrite(Element element)
     {
         if (element.Namespace != ElementNamespace.Html) return false;
-        var attributes = element.Attributes;
+        var attributes = element.ReadAttributes;
 
         if (element.TagName == "textarea")
             return !attributes.Contains("readonly") && !IsDisabled(element);
@@ -70,7 +70,7 @@ internal static class FormState
         // contenteditable="" / "true" / "plaintext-only" makes an element editable; "false" stops it.
         for (Element? e = element; e != null; e = e.Parent as Element)
         {
-            if (!e.Attributes.TryGetSpan("contenteditable", out var value)) continue;
+            if (!e.ReadAttributes.TryGetSpan("contenteditable", out var value)) continue;
             if (value.IsEmpty ||
                 value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
                 value.Equals("plaintext-only", StringComparison.OrdinalIgnoreCase))
@@ -83,17 +83,17 @@ internal static class FormState
 
     public static bool IsPlaceholderShown(Element element)
     {
-        if (element.Namespace != ElementNamespace.Html || !element.Attributes.Contains("placeholder")) return false;
+        if (element.Namespace != ElementNamespace.Html || !element.ReadAttributes.Contains("placeholder")) return false;
         if (element.TagName == "textarea") return element.FirstChild is null || element.TextContent.Length == 0;
         if (element.TagName != "input") return false;
         if (InputType(element) is not ("text" or "search" or "url" or "tel" or "email" or "password")) return false;
-        return !element.Attributes.TryGetSpan("value", out var value) || value.IsEmpty;
+        return !element.ReadAttributes.TryGetSpan("value", out var value) || value.IsEmpty;
     }
 
     // The input's type, lower-cased, with the missing/unknown default of "text".
     private static string InputType(Element input)
     {
-        if (!input.Attributes.TryGetSpan("type", out var type) || type.IsEmpty) return "text";
+        if (!input.ReadAttributes.TryGetSpan("type", out var type) || type.IsEmpty) return "text";
         var normalized = type.Trim().ToString().ToLowerInvariant();
         return normalized is "button" or "checkbox" or "color" or "date" or "datetime-local" or "email" or "file"
             or "hidden" or "image" or "month" or "number" or "password" or "radio" or "range" or "reset" or "search"

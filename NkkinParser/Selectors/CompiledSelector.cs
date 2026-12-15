@@ -258,7 +258,7 @@ public sealed class CompiledSelector
         if (!string.IsNullOrEmpty(compound.TagName) && compound.TagName != "*" && !string.Equals(element.TagName, compound.TagName, StringComparison.OrdinalIgnoreCase))
             return false;
 
-        var attributes = element.Attributes;
+        var attributes = element.ReadAttributes;
 
         if (!string.IsNullOrEmpty(compound.Id) &&
             !(attributes.TryGetSpan("id", out var id) && id.SequenceEqual(compound.Id)))

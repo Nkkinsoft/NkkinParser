@@ -246,6 +246,8 @@ public sealed partial class HtmlParser : IDisposable
         tokenizer.GetAttributes(new HtmlToken(HtmlTokenKind.TagStart, _input.AsSpan(tag.Start, tag.Length)), target, _interner);
     }
 
+    private readonly AttributeCollection _attributeScratch = new();
+
     // A throwaway collection for rules that look at one attribute of a tag (input type, font color, ...).
     private AttributeCollection? _scratch;
     private AttributeCollection ScratchAttributes(in Tag tag)
@@ -633,8 +635,7 @@ public sealed partial class HtmlParser : IDisposable
             return;
         }
 
-        string normalized = TextNormalizer.Normalize(text);
-        if (normalized.Length == 0)
+        if (TextNormalizer.IsWhiteSpaceOnly(text))
         {
             if (previous is Text t)
             {
@@ -654,11 +655,9 @@ public sealed partial class HtmlParser : IDisposable
 
         bool lead = char.IsWhiteSpace(text[0]);
         bool trail = char.IsWhiteSpace(text[^1]);
-        if (lead || trail)
-        {
-            _hasEdgeSpace = true;
-            normalized = string.Concat(lead ? " " : "", normalized, trail ? " " : "");
-        }
+        if (lead || trail) _hasEdgeSpace = true;
+        // One pass, one string: the collapsed text with its edge spaces.
+        string normalized = TextNormalizer.NormalizeWithEdgeSpaces(text, lead, trail);
         if (previous is Text merge)
         {
             if (lead && merge.Data.Length > 0 && char.IsWhiteSpace(merge.Data[^1])) normalized = normalized.Substring(1);
@@ -746,7 +745,10 @@ public sealed partial class HtmlParser : IDisposable
     {
         var element = AllocateElement(ns == ElementNamespace.Html ? tag.Name : ForeignContent.AdjustTagName(ns, tag.Name));
         element.Namespace = ns;
-        ReadAttributes(tag, element.Attributes);
+        // Read into one reused collection, then copy out at the exact size (or not at all).
+        _attributeScratch.Clear();
+        ReadAttributes(tag, _attributeScratch);
+        if (_attributeScratch.Count > 0) element.Attributes.AssignExact(_attributeScratch);
         if (ns != ElementNamespace.Html) ForeignContent.AdjustAttributes(element);
         return element;
     }
@@ -878,13 +880,16 @@ public sealed partial class HtmlParser : IDisposable
         for (int i = 0; i < incoming.Count; i++)
         {
             var name = incoming.GetNameAt(i);
-            if (!target.Attributes.Contains(name))
+            if (!target.ReadAttributes.Contains(name))
                 target.Attributes.Add(name, incoming.GetValueSpanAt(i));
         }
     }
 
-    private static void CopyAttributes(AttributeCollection from, AttributeCollection to)
+    private static void CopyAttributes(Element source, Element target)
     {
+        var from = source.ReadAttributes;
+        if (from.Count == 0) return;
+        var to = target.Attributes;
         for (int i = 0; i < from.Count; i++)
             to.Add(from.GetNameAt(i), from.GetValueSpanAt(i));
     }

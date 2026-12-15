@@ -36,6 +36,7 @@ public static class HtmlEntityDecoder
     /// True for an attribute value: a named reference without a trailing semicolon is then left
     /// as-is when followed by <c>=</c> or an alphanumeric, so <c>?a=1&amp;copy=2</c> survives.
     /// </param>
+    [SkipLocalsInit] // the buffer is only read where DecodeCore wrote it
     public static string Decode(ReadOnlySpan<char> input, bool inAttribute)
     {
         int firstAmp = input.IndexOf('&');

@@ -9,8 +9,12 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
-    <PackageReference Include="HtmlAgilityPack" Version="1.13.0" />
-    <PackageReference Include="AngleSharp" Version="1.8.2" />
+    <PackageReference Include="HtmlAgilityPack" Version="1.13.1" />
+    <PackageReference Include="AngleSharp" Version="1.11.1" />
+    <!-- CSS selectors for HtmlAgilityPack, so parse+query compares the same selectors on every library. -->
+    <PackageReference Include="Fizzler.Systems.HtmlAgilityPack" Version="1.2.1" />
+    <!-- MimeKit's author's streaming HTML tokenizer: the closest .NET counterpart of NkkinPullParser. -->
+    <PackageReference Include="HtmlKit" Version="1.3.0" />
     <ProjectReference Include="..\NkkinParser\NkkinParser.csproj" />
   </ItemGroup>
 </Project>

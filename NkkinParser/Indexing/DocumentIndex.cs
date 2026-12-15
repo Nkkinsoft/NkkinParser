@@ -78,7 +78,7 @@ public sealed class DocumentIndex
         ImmutableDictionary<string, ImmutableArray<Element>.Builder>.Builder tagsBuilder)
     {
         ElementCount++;
-        var attributes = element.Attributes;
+        var attributes = element.ReadAttributes;
 
         if (attributes.TryGetSpan("id", out var id) && !id.IsEmpty)
             Add(idsBuilder, id.ToString(), element);

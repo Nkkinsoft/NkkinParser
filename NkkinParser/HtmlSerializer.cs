@@ -8,6 +8,7 @@ public static class HtmlSerializer
     /// included; otherwise only its children are written. Text and attribute values are
     /// entity-escaped, except text inside script/style-like elements, which is written verbatim.
     /// </summary>
+    [System.Runtime.CompilerServices.SkipLocalsInit]
     public static string Serialize(Node node, bool outer = false)
     {
         Span<char> initialBuffer = stackalloc char[1024];
@@ -50,7 +51,7 @@ public static class HtmlSerializer
                     {
                         builder.Append('<');
                         builder.Append(el.TagName);
-                        var attributes = el.Attributes;
+                        var attributes = el.ReadAttributes;
                         for (int i = 0; i < attributes.Count; i++)
                         {
                             builder.Append(' ');

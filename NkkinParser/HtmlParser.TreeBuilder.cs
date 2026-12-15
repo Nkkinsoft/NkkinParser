@@ -704,7 +704,7 @@ public sealed partial class HtmlParser
                 ReconstructActiveFormattingElements();
                 var input = InsertHtmlElement(tag);
                 Pop();
-                if (!IsHiddenInput(input.Attributes)) _framesetOk = false;
+                if (!IsHiddenInput(input.ReadAttributes)) _framesetOk = false;
                 return true;
             }
 
@@ -1489,7 +1489,7 @@ public sealed partial class HtmlParser
         {
             var entry = _activeFormattingElements[i];
             if (entry == Marker) break;
-            if (entry.TagName == element.TagName && entry.Namespace == element.Namespace && AttributesEqual(entry.Attributes, element.Attributes))
+            if (entry.TagName == element.TagName && entry.Namespace == element.Namespace && AttributesEqual(entry.ReadAttributes, element.ReadAttributes))
             {
                 earliest = i;
                 if (++count == 3) break; // the list never holds more than three, so this is the earliest
@@ -1533,7 +1533,7 @@ public sealed partial class HtmlParser
         {
             var entry = _activeFormattingElements[i];
             var clone = AllocateElement(entry.TagName);
-            CopyAttributes(entry.Attributes, clone.Attributes);
+            CopyAttributes(entry, clone);
             InsertElement(clone);
             _activeFormattingElements[i] = clone;
         }
@@ -1607,7 +1607,7 @@ public sealed partial class HtmlParser
                 }
 
                 var clone = AllocateElement(node.TagName);
-                CopyAttributes(node.Attributes, clone.Attributes);
+                CopyAttributes(node, clone);
                 _activeFormattingElements[entryIndex] = clone;
                 _openElements[nodeIndex] = clone;
                 if (lastNode == furthestBlock) bookmark = entryIndex + 1;
@@ -1621,7 +1621,7 @@ public sealed partial class HtmlParser
             InsertAt(parent, before, lastNode);
 
             var newElement = AllocateElement(formattingElement.TagName);
-            CopyAttributes(formattingElement.Attributes, newElement.Attributes);
+            CopyAttributes(formattingElement, newElement);
             while (furthestBlock.FirstChild is { } child)
             {
                 child.Detach();
@@ -1651,7 +1651,7 @@ public sealed partial class HtmlParser
     {
         for (Node? node = root; node is not null; node = NextInTree(node, root, skipChildren: false))
         {
-            if (node is not Element { Namespace: Html, TagName: "select" } select || select.Attributes.Contains("multiple")) continue;
+            if (node is not Element { Namespace: Html, TagName: "select" } select || select.ReadAttributes.Contains("multiple")) continue;
 
             Element? lastSelected = null, firstEnabled = null;
             var contents = new List<Element>();
@@ -1663,7 +1663,7 @@ public sealed partial class HtmlParser
                     switch (e.TagName)
                     {
                         case "option":
-                            if (e.Attributes.Contains("selected")) lastSelected = e;
+                            if (e.ReadAttributes.Contains("selected")) lastSelected = e;
                             if (firstEnabled is null && !IsDisabledOption(e, select)) firstEnabled = e;
                             skip = true;
                             break;
@@ -1692,13 +1692,13 @@ public sealed partial class HtmlParser
 
     private static bool IsDisabledOption(Element option, Element select)
     {
-        if (option.Attributes.Contains("disabled")) return true;
-        return option.Parent is Element { Namespace: Html, TagName: "optgroup" } group && group != select && group.Attributes.Contains("disabled");
+        if (option.ReadAttributes.Contains("disabled")) return true;
+        return option.Parent is Element { Namespace: Html, TagName: "optgroup" } group && group != select && group.ReadAttributes.Contains("disabled");
     }
 
     private static bool DisplaySizeIsOne(Element select)
     {
-        if (!select.Attributes.TryGetSpan("size", out var size)) return true;
+        if (!select.ReadAttributes.TryGetSpan("size", out var size)) return true;
         size = size.Trim();
         int digits = 0;
         while (digits < size.Length && char.IsAsciiDigit(size[digits])) digits++;

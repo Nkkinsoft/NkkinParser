@@ -238,14 +238,48 @@ The tree follows the HTML standard closely, with a few deliberate choices:
 
 ## Performance
 
-Measured with the suite in `NkkinParser.Benchmarks/` on **synthetic generated documents**, not real-world pages. Every competitor does equivalent work inside each timed method (parse cost is excluded from selector timings for all libraries). Reproduce with:
+### Real pages
+
+`RealPageBenchmark` parses a folder of real pages (set `NKKIN_CORPUS`) with each library, inside the timed method, in four ways: parse a string, parse raw bytes (charset detection included), parse and run 17 typical scraping selectors, and parse and serialize. `RealPageStreamingBenchmark` compares NkkinParser's pull tokenizer with HtmlKit's tokenizer, the closest maintained .NET equivalent. Fetch pages with `tools/fetch-corpus.sh` (pages are third-party content and are never committed), then:
+
+```bash
+NKKIN_CORPUS=~/nkkin-corpus dotnet run -c Release --project NkkinParser.Benchmarks -- --filter "*RealPage*"
+NKKIN_CORPUS=~/nkkin-corpus dotnet run -c Release --project NkkinParser.Benchmarks -- alloc    # GC.GetAllocatedBytesForCurrentThread cross-check
+NKKIN_CORPUS=~/nkkin-corpus dotnet run -c Release --project NkkinParser.Benchmarks -- verify   # selector counts per library
+```
+
+The figures below come from one run (`--inProcess --warmupCount 3 --iterationCount 10`) on a 4-core Intel Xeon at 2.3 GHz, .NET 10.0.16, AngleSharp 1.11.1, HtmlAgilityPack 1.13.1 (queries through Fizzler 1.2.1) and HtmlKit 1.3.0. The corpus was 29 pages, 5.9 MB in total, from 3 KB to 1.7 MB: documentation pages from Apache, Git, PostgreSQL, Python, Django, SQLite and jQuery, plus the Kotlin home page. Each operation processes the whole corpus once. Times moved by 10–30% between runs on this shared machine, so compare the ratios. The allocation column was cross-checked with `GC.GetAllocatedBytesForCurrentThread` (the `alloc` mode); BenchmarkDotNet once reported 3.3 GB for AngleSharp's parse + serialize, which the cross-check puts at 89 MB.
+
+| Operation (whole corpus) | AngleSharp | HtmlAgilityPack | **NkkinParser** |
+|---|---:|---:|---:|
+| Parse a string | 149 ms / 65.3 MB | 254 ms / 132.3 MB | **51 ms / 33.5 MB** |
+| Parse bytes (with charset detection) | 179 ms / 82.8 MB | 246 ms / 155.8 MB | **57 ms / 45.1 MB** |
+| Parse + 17 selectors | 235 ms / 67.1 MB | 1,089 ms / 617.0 MB | **106 ms / 35.8 MB** |
+| Parse + serialize | 155 ms / 89.0 MB | 335 ms / 204.7 MB | **79 ms / 44.9 MB** |
+
+| Tokenize only | HtmlKit | **NkkinParser pull parser** |
+|---|---:|---:|
+| Whole corpus, every tag and attribute read | 39 ms / 60.9 MB | **17 ms / 7.1 MB** |
+
+What the performance work changed, measured in the same session on the same corpus (the new tree builder without it → with it): parse 55 → 51 ms and 45.0 → 33.5 MB, parse bytes 68 → 57 ms and 56.6 → 45.1 MB, parse + selectors 136 → 106 ms and 47.3 → 35.8 MB, parse + serialize 95 → 79 ms and 56.5 → 44.9 MB. The output did not change: the serialized tree, text and selector counts are identical on every corpus page and on 4,000 random documents and fragments.
+
+Where the others are ahead:
+
+- **Whitespace.** Both now build the standard's tree for every html5lib case, but NkkinParser collapses whitespace in ordinary text by design, so text nodes differ from a browser's where whitespace matters.
+- **DOM and CSS completeness.** AngleSharp offers a full W3C DOM, CSSOM and optional scripting. NkkinParser is a parser and selector engine only.
+- **Source fidelity.** HtmlAgilityPack keeps the original markup (attribute quoting, whitespace, unclosed tags) and is built for editing it in place; NkkinParser builds a browser-style tree and collapses whitespace in ordinary text.
+- On this corpus every library returns the same selector counts, except HtmlAgilityPack for `p` and `div p` (it builds a few paragraphs differently).
+
+**A browser for reference.** `tools/BrowserBaseline` (optional, not in the solution) times Chromium's own parser on the same pages through Playwright and checks that its selector counts agree with NkkinParser page by page. It measures a different category (a C++ engine, timed inside the page), so it is a reference point, not part of the table.
+
+### Synthetic documents
+
+The older suite measures generated documents. These figures are from 3.1.0, typical of 3–4 short runs (`--job short`, N=3) on an Intel Core i3-8100, .NET 10, AngleSharp 1.8.2 and HtmlAgilityPack 1.13.0; compare the ratios, not the absolute times.
 
 ```bash
 dotnet run -c Release --project NkkinParser.Benchmarks/NkkinParser.Benchmarks.csproj -- --filter "*ParsingBenchmark*"
 # also: *SelectorBenchmark*  *StreamingBenchmark*  *AttributeParsingBenchmark*
 ```
-
-The figures are typical of 3–4 short runs (`--job short`, N=3) on an Intel Core i3-8100 (4 cores), .NET 10, AngleSharp 1.8.2 and HtmlAgilityPack 1.13.0. Run-to-run variation is roughly ±10%, so **compare the ratios, not the absolute times**, and re-run with the default job for tighter confidence intervals.
 
 **Parsing** (`ParsingBenchmark`: three documents of ~10 KB / 100 KB / 1 MB per operation):
 
@@ -278,16 +312,15 @@ The figures are typical of 3–4 short runs (`--job short`, N=3) on an Intel Cor
 
 Notes on the numbers:
 
-- **Allocation figures can be unreliable in BenchmarkDotNet on this suite.** In some runs it reported 92 MB, 245 MB, or nothing for rows whose GC counts were unchanged. Every allocation figure above was confirmed with `GC.GetAllocatedBytesForCurrentThread`. Parse + serialize varies between about 25 MB and 33 MB depending on how warm the shared `ArrayPool` is.
+- **BenchmarkDotNet's allocation column was unreliable on the synthetic suite** in its default out-of-process mode (92 MB, 245 MB or nothing for rows whose GC counts were unchanged), so those figures were confirmed with `GC.GetAllocatedBytesForCurrentThread`. Parse + serialize varies between about 25 MB and 33 MB depending on how warm the shared `ArrayPool` is.
 - **The selector benchmark once looked 2,000,000× faster than AngleSharp** because comma-separated selector lists were not parsed as lists and the query matched almost nothing. That bug is fixed, and `SelectorCountTests` now asserts the benchmark query returns the expected 6,002 matches.
-- On a **real-page corpus** (28 pages, from 0.5 KB to 800 KB) one cold pass takes about 0.25–0.43 s versus 0.85–2.2 s for AngleSharp. It is a single pass, so treat it as indicative.
 - `ParseAsync` is not a low-latency or low-allocation path; use it for interleaving and backpressure.
 
 ## How it is verified
 
 | Check | Result | Run it |
 |---|---|---|
-| **Unit and regression tests** (tokenizer, tree construction, selectors, entities, encodings, streaming, DOM editing) | 418 test cases | `dotnet test -c Release` |
+| **Unit and regression tests** (tokenizer, tree construction, selectors, entities, encodings, streaming, DOM editing) | 441 test cases | `dotnet test -c Release` |
 | **html5lib tree-construction cases** (from web-platform-tests) | 100%: all 1,740 document cases and all 206 fragment cases (3.1.0 passed 896 of the 957 cases it ran, with frameset, plaintext, processing instructions and doctype identifiers skipped) | `scripts/fetch-html5lib.sh <dir>`, then `HTML5LIB_DIR=<dir> dotnet test`. CI enforces floors of 99% for both. |
 | **Real pages vs AngleSharp** | 28 pages: identical body text, identical results for 840 selector checks, tree links intact, serialize→reparse stable | `tools/fetch-corpus.sh <dir>`, then `dotnet run -c Release --project tools/CorpusCheck -- <dir>` |
 | **Seeded fuzzing** | no hangs, exceptions or corrupt trees; serialize→reparse reaches a fixed point, except trees the standard itself builds with an `<a>` or `<nobr>` nested in another across a `<table>`, which no serializer can round-trip | runs in `dotnet test`; set `FUZZ_SEED` / `FUZZ_ITER` to fuzz harder |

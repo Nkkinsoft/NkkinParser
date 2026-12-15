@@ -104,11 +104,23 @@ public sealed unsafe class ArenaAllocator : IDisposable
     private int _managedOffset;
     private object[]? _currentManagedSlab;
 
+    // `new T()` on a reference type goes through Activator.CreateInstance<T>(), which is several times
+    // slower than a direct constructor call. The node types the parser creates by the hundred thousand
+    // get a direct `new`; the type tests are cheap, and fold away once this is inlined into a caller.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static T Create<T>() where T : class, new()
+    {
+        if (typeof(T) == typeof(Element)) return Unsafe.As<T>(new Element());
+        if (typeof(T) == typeof(Text)) return Unsafe.As<T>(new Text());
+        if (typeof(T) == typeof(Comment)) return Unsafe.As<T>(new Comment());
+        return new T();
+    }
+
     /// <summary>Creates (or, with pooling, rents) a managed object whose lifetime is tied to this arena.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T AllocateManaged<T>() where T : class, new()
     {
-        if (!_pooling) return new T();
+        if (!_pooling) return Create<T>();
 
         if (_currentManagedSlab == null || _managedOffset >= _currentManagedSlab.Length)
         {
@@ -119,7 +131,7 @@ public sealed unsafe class ArenaAllocator : IDisposable
             _managedOffset = 0;
         }
 
-        T obj = TryRent<T>() ?? new T();
+        T obj = TryRent<T>() ?? Create<T>();
         _currentManagedSlab[_managedOffset++] = obj;
         return obj;
     }
