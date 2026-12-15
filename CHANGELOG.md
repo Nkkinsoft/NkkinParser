@@ -4,7 +4,7 @@ This project follows [Semantic Versioning](https://semver.org/). There were no t
 
 ## Unreleased
 
-Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.
+Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a fifth to a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.
 
 ### Added
 
@@ -18,7 +18,7 @@ Tree construction rewritten as the HTML standard's insertion modes. The parser n
 
 ### Changed
 
-- **Parsing allocates about 25% less and runs about 15% faster on real pages** (29 pages, 5.9 MB: PERF_NUMBERS). Attributes are read into a reused scratch collection and stored at their exact size, an element creates its attribute collection only when something asks for it, and text is decoded and collapsed in one pass into a single string (or none, when it is already collapsed). The tree is the same as before these changes on 29 real pages and 4,000 random documents and fragments.
+- **Parsing allocates 20–26% less and runs 7–22% faster on real pages** (29 pages, 5.9 MB, against the new tree builder without these changes: parse 45.0 → 33.5 MB and 55 → 51 ms, parse + selectors 47.3 → 35.8 MB and 136 → 106 ms, parse + serialize 56.5 → 44.9 MB and 95 → 79 ms). Attributes are read into a reused scratch collection and stored at their exact size, an element creates its attribute collection only when something asks for it, and text is decoded and collapsed in one pass into a single string (or none, when it is already collapsed). The tree is the same as before these changes on 29 real pages and 4,000 random documents and fragments.
 - **Comments and processing instructions after `</body>` or `</html>`** go where the standard puts them: inside `<html>` after `</body>`, and at the document level after `</html>` (they used to be appended to the body).
 - **`<?...>` markup** was a comment node; it is now a `ProcessingInstruction` (see above). Code that looked for these as `Comment` nodes needs to check for the new type.
 - **Documents without a doctype are in quirks mode**, so a `<table>` no longer closes an open `<p>` there, as in browsers. Add `<!DOCTYPE html>` for standards mode.

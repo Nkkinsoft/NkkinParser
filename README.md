@@ -248,24 +248,24 @@ NKKIN_CORPUS=~/nkkin-corpus dotnet run -c Release --project NkkinParser.Benchmar
 NKKIN_CORPUS=~/nkkin-corpus dotnet run -c Release --project NkkinParser.Benchmarks -- verify   # selector counts per library
 ```
 
-The figures below come from one run (`--inProcess --warmupCount 3 --iterationCount 10`) on a 4-core Intel Xeon at 2.3 GHz, .NET 10.0.16, AngleSharp 1.11.1, HtmlAgilityPack 1.13.1 (queries through Fizzler 1.2.1) and HtmlKit 1.3.0. The corpus was 29 pages, 5.9 MB in total, from 3 KB to 1.7 MB: documentation pages from Apache, Git, PostgreSQL, Python, Django, SQLite and jQuery, plus the Kotlin home page. Each operation processes the whole corpus once. Expect about ±10% between runs; the allocation column matches `GC.GetAllocatedBytesForCurrentThread` exactly in this suite.
+The figures below come from one run (`--inProcess --warmupCount 3 --iterationCount 10`) on a 4-core Intel Xeon at 2.3 GHz, .NET 10.0.16, AngleSharp 1.11.1, HtmlAgilityPack 1.13.1 (queries through Fizzler 1.2.1) and HtmlKit 1.3.0. The corpus was 29 pages, 5.9 MB in total, from 3 KB to 1.7 MB: documentation pages from Apache, Git, PostgreSQL, Python, Django, SQLite and jQuery, plus the Kotlin home page. Each operation processes the whole corpus once. Times moved by 10–30% between runs on this shared machine, so compare the ratios. The allocation column was cross-checked with `GC.GetAllocatedBytesForCurrentThread` (the `alloc` mode); BenchmarkDotNet once reported 3.3 GB for AngleSharp's parse + serialize, which the cross-check puts at 89 MB.
 
 | Operation (whole corpus) | AngleSharp | HtmlAgilityPack | **NkkinParser** |
 |---|---:|---:|---:|
-| Parse a string | 111 ms / 65.3 MB | 198 ms / 132.3 MB | **50 ms / 30.0 MB** |
-| Parse bytes (with charset detection) | 169 ms / 82.8 MB | 206 ms / 155.8 MB | **52 ms / 41.6 MB** |
-| Parse + 17 selectors | 184 ms / 67.1 MB | 921 ms / 617.0 MB | **89 ms / 32.3 MB** |
-| Parse + serialize | 136 ms / 89.0 MB | 287 ms / 204.7 MB | **65 ms / 41.4 MB** |
+| Parse a string | 149 ms / 65.3 MB | 254 ms / 132.3 MB | **51 ms / 33.5 MB** |
+| Parse bytes (with charset detection) | 179 ms / 82.8 MB | 246 ms / 155.8 MB | **57 ms / 45.1 MB** |
+| Parse + 17 selectors | 235 ms / 67.1 MB | 1,089 ms / 617.0 MB | **106 ms / 35.8 MB** |
+| Parse + serialize | 155 ms / 89.0 MB | 335 ms / 204.7 MB | **79 ms / 44.9 MB** |
 
 | Tokenize only | HtmlKit | **NkkinParser pull parser** |
 |---|---:|---:|
-| Whole corpus, every tag and attribute read | 35 ms / 60.9 MB | **16 ms / 7.1 MB** |
+| Whole corpus, every tag and attribute read | 39 ms / 60.9 MB | **17 ms / 7.1 MB** |
 
-What this release changed, on the same machine and corpus (NkkinParser 3.1.0 → this branch): parse 56 → 50 ms and 45.0 → 30.0 MB, parse + selectors 114 → 89 ms and 47.3 → 32.3 MB, parse + serialize 80 → 65 ms and 56.4 → 41.4 MB. The output did not change: the serialized tree, text and selector counts are identical to 3.1.0 on every corpus page and on 4,000 random documents.
+What the performance work changed, measured in the same session on the same corpus (the new tree builder without it → with it): parse 55 → 51 ms and 45.0 → 33.5 MB, parse bytes 68 → 57 ms and 56.6 → 45.1 MB, parse + selectors 136 → 106 ms and 47.3 → 35.8 MB, parse + serialize 95 → 79 ms and 56.5 → 44.9 MB. The output did not change: the serialized tree, text and selector counts are identical on every corpus page and on 4,000 random documents and fragments.
 
 Where the others are ahead:
 
-- **Conformance.** AngleSharp implements the full WHATWG tree-construction algorithm; NkkinParser matches about 94% of the html5lib cases (see below), so on unusual markup AngleSharp is closer to a browser.
+- **Whitespace.** Both now build the standard's tree for every html5lib case, but NkkinParser collapses whitespace in ordinary text by design, so text nodes differ from a browser's where whitespace matters.
 - **DOM and CSS completeness.** AngleSharp offers a full W3C DOM, CSSOM and optional scripting. NkkinParser is a parser and selector engine only.
 - **Source fidelity.** HtmlAgilityPack keeps the original markup (attribute quoting, whitespace, unclosed tags) and is built for editing it in place; NkkinParser builds a browser-style tree and collapses whitespace in ordinary text.
 - On this corpus every library returns the same selector counts, except HtmlAgilityPack for `p` and `div p` (it builds a few paragraphs differently).
@@ -320,7 +320,7 @@ Notes on the numbers:
 
 | Check | Result | Run it |
 |---|---|---|
-| **Unit and regression tests** (tokenizer, tree construction, selectors, entities, encodings, streaming, DOM editing) | 418 test cases | `dotnet test -c Release` |
+| **Unit and regression tests** (tokenizer, tree construction, selectors, entities, encodings, streaming, DOM editing) | 441 test cases | `dotnet test -c Release` |
 | **html5lib tree-construction cases** (from web-platform-tests) | 100%: all 1,740 document cases and all 206 fragment cases (3.1.0 passed 896 of the 957 cases it ran, with frameset, plaintext, processing instructions and doctype identifiers skipped) | `scripts/fetch-html5lib.sh <dir>`, then `HTML5LIB_DIR=<dir> dotnet test`. CI enforces floors of 99% for both. |
 | **Real pages vs AngleSharp** | 28 pages: identical body text, identical results for 840 selector checks, tree links intact, serialize→reparse stable | `tools/fetch-corpus.sh <dir>`, then `dotnet run -c Release --project tools/CorpusCheck -- <dir>` |
 | **Seeded fuzzing** | no hangs, exceptions or corrupt trees; serialize→reparse reaches a fixed point, except trees the standard itself builds with an `<a>` or `<nobr>` nested in another across a `<table>`, which no serializer can round-trip | runs in `dotnet test`; set `FUZZ_SEED` / `FUZZ_ITER` to fuzz harder |

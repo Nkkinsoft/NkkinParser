@@ -83,19 +83,19 @@ await foreach (var node in HtmlParser.ParseAsync(stream, cancellationToken)) { /
 
 ## Performance
 
-One BenchmarkDotNet run on 29 real pages (5.9 MB of documentation and product pages), whole corpus per operation, on a 4-core Intel Xeon, .NET 10, AngleSharp 1.11.1, HtmlAgilityPack 1.13.1. Compare the ratios; absolute times vary by machine (about ±10% between runs).
+One BenchmarkDotNet run on 29 real pages (5.9 MB of documentation and product pages), whole corpus per operation, on a 4-core Intel Xeon, .NET 10, AngleSharp 1.11.1, HtmlAgilityPack 1.13.1. Compare the ratios; absolute times vary by machine and between runs.
 
 | Operation | AngleSharp | HtmlAgilityPack | NkkinParser |
 |---|---:|---:|---:|
-| Parse | 111 ms / 65 MB | 198 ms / 132 MB | **50 ms / 30 MB** |
-| Parse + 17 CSS selectors | 184 ms / 67 MB | 921 ms / 617 MB | **89 ms / 32 MB** |
-| Parse + serialize | 136 ms / 89 MB | 287 ms / 205 MB | **65 ms / 41 MB** |
+| Parse | 149 ms / 65 MB | 254 ms / 132 MB | **51 ms / 34 MB** |
+| Parse + 17 CSS selectors | 235 ms / 67 MB | 1,089 ms / 617 MB | **106 ms / 36 MB** |
+| Parse + serialize | 155 ms / 89 MB | 335 ms / 205 MB | **79 ms / 45 MB** |
 
-AngleSharp is still the more conformant parser and the fuller DOM, and HtmlAgilityPack keeps the original markup for in-place editing. Methodology, the synthetic suite, tokenizer numbers and reproduction steps are in the [repository README](https://github.com/Nkkinsoft/NkkinParser#performance).
+AngleSharp is still the fuller DOM (and keeps whitespace exactly), and HtmlAgilityPack keeps the original markup for in-place editing. Methodology, the synthetic suite, tokenizer numbers and reproduction steps are in the [repository README](https://github.com/Nkkinsoft/NkkinParser#performance).
 
 ## Verification
 
-418 unit-test cases, seeded fuzzing, all 1,740 html5lib tree-construction cases and all 206 fragment cases, and a real-page comparison against AngleSharp. See [How it is verified](https://github.com/Nkkinsoft/NkkinParser#how-it-is-verified).
+441 unit-test cases, seeded fuzzing, all 1,740 html5lib tree-construction cases and all 206 fragment cases, and a real-page comparison against AngleSharp. See [How it is verified](https://github.com/Nkkinsoft/NkkinParser#how-it-is-verified).
 
 ## Limitations
 
