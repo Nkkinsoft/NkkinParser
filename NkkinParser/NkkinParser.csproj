@@ -18,8 +18,8 @@
     <!-- Package metadata -->
     <PackageId>NkkinParser</PackageId>
     <Title>NkkinParser</Title>
-    <Version>3.1.0</Version>
-    <PackageReleaseNotes>3.1.0: adds fragment parsing (HtmlParser.ParseFragment and an Element.InnerHtml setter, as innerHTML in browsers); fixes &lt;/template&gt; leaving inner elements open, table parts inside templates, column groups, nested forms and selects, formatting end tags across tables, and legacy void elements (html5lib 93.6%, fragments 92%). No breaking changes from 3.0.0. 3.0.0: adds net11.0 next to net10.0; QuerySelectorAll returns ImmutableArray&lt;Element&gt; (breaking: use .Length). See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
+    <Version>4.0.0</Version>
+    <PackageReleaseNotes>4.0.0: tree construction rewritten as the HTML standard's insertion modes (html5lib: 100% of 1,740 document and 206 fragment cases); XPath 1.0 queries, CSS selector queries on the token stream (HtmlStreamQuery), an allow-list HTML sanitizer and extraction helpers for tables, links, images and page metadata; parsing 7-22% faster with 20-26% less allocated on real pages. Behaviour changes (no public API removed): &lt;?...&gt; is a ProcessingInstruction node instead of a Comment; documents without a doctype are in quirks mode; frameset documents have no body; comments after &lt;/body&gt; and &lt;/html&gt; go where the standard puts them; &lt;select&gt; content follows the 2025 standard. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <Authors>Nkkinsoft</Authors>
     <Owners>Nkkinsoft</Owners>
     <Copyright>Copyright (c) 2026 Nkkinsoft</Copyright>
@@ -42,8 +42,9 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true' or '$(TF_BUILD)' == 'true'">true</ContinuousIntegrationBuild>
     <Deterministic>true</Deterministic>
     <EnablePackageValidation>true</EnablePackageValidation>
-    <!-- Compare the public API with the published 3.0.0 package: 3.1.0 must only add to it. -->
-    <PackageValidationBaselineVersion>3.0.0</PackageValidationBaselineVersion>
+    <!-- Compare the public API with the last published package, 3.1.0: 4.0.0 changes behaviour
+         (see CHANGELOG.md) but must only add to the API. -->
+    <PackageValidationBaselineVersion>3.1.0</PackageValidationBaselineVersion>
 
     <!-- XML docs for the public API (CS1591 is no longer suppressed). -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

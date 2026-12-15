@@ -2,9 +2,19 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
-## Unreleased
+## 4.0.0
 
 Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a fifth to a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.
+
+### Upgrading from 3.x
+
+No public API was removed (package validation checks this against 3.1.0), but the tree changes where the parser now follows the standard:
+
+- `<?...>` markup is a `ProcessingInstruction` node, not a `Comment`.
+- A document without a doctype is in quirks mode, so a `<table>` no longer closes an open `<p>`. Add `<!DOCTYPE html>` for standards mode.
+- A frameset document has no `<body>`: `Document.Body` is `null`.
+- Comments after `</body>` and `</html>` are no longer appended to the body.
+- `<select>` content is parsed as ordinary markup, and `<noscript>` in the head as markup.
 
 ### Added
 
