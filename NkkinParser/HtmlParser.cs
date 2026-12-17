@@ -1,3 +1,4 @@
+using System.Buffers;
 ﻿using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -278,6 +279,11 @@ public sealed partial class HtmlParser : IDisposable
                 case HtmlTokenKind.Text:
                 {
                     var span = token.Value;
+                    if (!skipNewline && CanInsertBodyTextDirectly() && !IsCData(span))
+                    {
+                        BodyCharacters(span);
+                        break;
+                    }
                     string text = IsCData(span) ? span.ToString() : HtmlEntityDecoder.Decode(span);
                     if (skipNewline) text = DropLeadingNewline(text);
                     if (text.Length > 0) ProcessCharacters(text);
@@ -374,7 +380,7 @@ public sealed partial class HtmlParser : IDisposable
                 if (skipNewline) content = DropLeadingNewline(content);
                 break;
             case "title":
-                content = TextNormalizer.Normalize(HtmlEntityDecoder.Decode(raw).AsSpan());
+                content = TextNormalizer.NormalizeHtml(HtmlEntityDecoder.Decode(raw).AsSpan());
                 break;
             default:
                 // Script/style source is never altered.
@@ -635,22 +641,36 @@ public sealed partial class HtmlParser : IDisposable
 
     private void InsertCharacters(string text)
     {
-        var (parent, before) = AppropriatePlace(null);
-        if (parent is Document) return; // text is never a child of the document
-        Node? previous = before is null ? parent.LastChild : before.PreviousSibling;
-
         if (_verbatimText || _openPre > 0)
         {
+            var (parent, before) = AppropriatePlace(null);
+            if (parent is Document) return; // text is never a child of the document
+            Node? previous = before is null ? parent.LastChild : before.PreviousSibling;
             if (previous is Text verbatim) verbatim.Data += text;
             else InsertText(parent, before, text);
             return;
         }
+        InsertCollapsedText(text.AsSpan(), text);
+    }
 
-        if (TextNormalizer.IsWhiteSpaceOnly(text))
+    // Inserts text with its whitespace runs collapsed to one space each. The edge spaces stay (see
+    // TrimBlockEdgeWhitespace), a whitespace-only run survives only after inline content, and text that
+    // lands after a text node merges into it. `source`, when given, is a string holding `text`; it becomes
+    // the node's data as is when nothing needs collapsing, so that case allocates nothing.
+    // `scratch`, when at least as long as `text`, is collapsed into instead of a new buffer; it may be the
+    // same memory as `text`.
+    [SkipLocalsInit]
+    private void InsertCollapsedText(ReadOnlySpan<char> text, string? source, Span<char> scratch = default)
+    {
+        var (parent, before) = AppropriatePlace(null);
+        if (parent is Document) return; // text is never a child of the document
+        Node? previous = before is null ? parent.LastChild : before.PreviousSibling;
+
+        if (TextNormalizer.IsHtmlWhitespaceOnly(text))
         {
             if (previous is Text t)
             {
-                if (t.Data.Length > 0 && !char.IsWhiteSpace(t.Data[^1]))
+                if (t.Data.Length > 0 && !HtmlUtils.IsHtmlSpace(t.Data[^1]))
                 {
                     t.Data += " ";
                     _hasEdgeSpace = true;
@@ -664,18 +684,37 @@ public sealed partial class HtmlParser : IDisposable
             return;
         }
 
-        bool lead = char.IsWhiteSpace(text[0]);
-        bool trail = char.IsWhiteSpace(text[^1]);
+        bool lead = HtmlUtils.IsHtmlSpace(text[0]);
+        bool trail = HtmlUtils.IsHtmlSpace(text[^1]);
         if (lead || trail) _hasEdgeSpace = true;
-        // One pass, one string: the collapsed text with its edge spaces.
-        string normalized = TextNormalizer.NormalizeWithEdgeSpaces(text, lead, trail);
-        if (previous is Text merge)
+
+        Text? merge = previous as Text;
+        if (merge is null && source is not null && TextNormalizer.IsCollapsedHtml(text))
         {
-            if (lead && merge.Data.Length > 0 && char.IsWhiteSpace(merge.Data[^1])) normalized = normalized.Substring(1);
-            merge.Data += normalized;
+            InsertText(parent, before, source);
             return;
         }
-        InsertText(parent, before, normalized);
+
+        // One pass, one string: the collapsed text with its edge spaces.
+        char[]? rented = null;
+        Span<char> buffer = scratch.Length >= text.Length ? scratch
+            : text.Length <= 1024 ? stackalloc char[1024] : (rented = ArrayPool<char>.Shared.Rent(text.Length));
+        try
+        {
+            ReadOnlySpan<char> collapsed = buffer.Slice(0, TextNormalizer.CollapseHtmlWhitespace(text, buffer));
+            if (merge is not null)
+            {
+                string data = merge.Data;
+                if (lead && data.Length > 0 && HtmlUtils.IsHtmlSpace(data[^1])) collapsed = collapsed.Slice(1);
+                merge.Data = string.Concat(data, collapsed);
+                return;
+            }
+            InsertText(parent, before, new string(collapsed));
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
     private void InsertText(Node parent, Node? before, string data)

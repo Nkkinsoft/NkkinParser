@@ -8,41 +8,83 @@ namespace NkkinParser;
 /// <summary>Collapses runs of whitespace in text.</summary>
 public static unsafe class TextNormalizer
 {
-    /// <summary>True when <paramref name="input"/> is empty or made only of whitespace (<see cref="char.IsWhiteSpace(char)"/>), i.e. when <see cref="Normalize"/> would return an empty string.</summary>
-    internal static bool IsWhiteSpaceOnly(ReadOnlySpan<char> input)
-    {
-        foreach (char c in input)
-        {
-            if ((uint)(c - '!') < 0x7F - '!') return false; // printable ASCII: the common case, decided at once
-            if (!char.IsWhiteSpace(c)) return false;
-        }
-        return true;
-    }
+    // HTML's ASCII whitespace: space, tab, LF, FF and CR. Text in a document collapses only these, as
+    // browsers do: U+00A0 (&nbsp;) and the other Unicode spaces are ordinary characters and are kept.
+    internal static readonly SearchValues<char> HtmlWhitespace = SearchValues.Create(" \t\n\f\r");
+
+    /// <summary>True when <paramref name="input"/> is empty or holds only HTML whitespace (space, tab, LF, FF, CR).</summary>
+    internal static bool IsHtmlWhitespaceOnly(ReadOnlySpan<char> input) => input.IndexOfAnyExcept(HtmlWhitespace) < 0;
+
+    // The HTML whitespace characters other than the plain space: each one always changes when collapsed.
+    private static readonly SearchValues<char> HtmlWhitespaceExceptSpace = SearchValues.Create("\t\n\f\r");
 
     /// <summary>
-    /// <see cref="Normalize"/>, plus one space in front when <paramref name="lead"/> and one at the end
-    /// when <paramref name="trail"/>, built as a single string. The input must hold non-whitespace.
+    /// True when <paramref name="input"/> needs no collapsing: its only HTML whitespace is single plain
+    /// spaces. Edges are not trimmed, so a single leading or trailing space counts as collapsed.
     /// </summary>
-    [SkipLocalsInit]
-    // A string that is already collapsed (single plain spaces only) is its own result: with lead/trail
-    // set from its first/last character, the output would be the same characters.
-    internal static string NormalizeWithEdgeSpaces(string input, bool lead, bool trail)
-        => NeedsCollapse(input) ? NormalizeWithEdgeSpaces(input.AsSpan(), lead, trail) : input;
+    internal static bool IsCollapsedHtml(ReadOnlySpan<char> input) =>
+        input.IndexOfAny(HtmlWhitespaceExceptSpace) < 0 && input.IndexOf("  ", StringComparison.Ordinal) < 0;
 
-    internal static string NormalizeWithEdgeSpaces(ReadOnlySpan<char> input, bool lead, bool trail)
+    /// <summary>
+    /// Copies <paramref name="input"/> into <paramref name="destination"/> with every run of HTML whitespace
+    /// turned into one space (edges are collapsed, not trimmed) and returns the length written.
+    /// <paramref name="destination"/> may be the same memory as <paramref name="input"/>: the write position
+    /// never passes the read position.
+    /// </summary>
+    internal static int CollapseHtmlWhitespace(ReadOnlySpan<char> input, Span<char> destination)
     {
-        if (!lead && !trail && !NeedsCollapse(input)) return input.ToString();
+        // Prose is mostly single spaces, which stay as they are. So instead of stopping at every space,
+        // jump between the places that change: a tab, newline, form feed or carriage return, or two
+        // spaces in a row. Everything between them is copied in one block.
+        int w = 0, i = 0;
+        int nextControl = -1, nextDouble = -1; // absolute positions, recomputed once passed (-1: unknown)
+        while (i < input.Length)
+        {
+            if (nextControl != int.MaxValue && nextControl < i)
+            {
+                int k = input.Slice(i).IndexOfAny(HtmlWhitespaceExceptSpace);
+                nextControl = k < 0 ? int.MaxValue : i + k;
+            }
+            if (nextDouble != int.MaxValue && nextDouble < i)
+            {
+                int k = input.Slice(i).IndexOf("  ", StringComparison.Ordinal);
+                nextDouble = k < 0 ? int.MaxValue : i + k;
+            }
+            int stop = Math.Min(nextControl, nextDouble);
+            if (stop == int.MaxValue)
+            {
+                input.Slice(i).CopyTo(destination.Slice(w));
+                return w + input.Length - i;
+            }
+            if (stop > i)
+            {
+                input.Slice(i, stop - i).CopyTo(destination.Slice(w));
+                w += stop - i;
+            }
+            // One space for the whole run, unless the run began with a single space already copied.
+            if (w == 0 || destination[w - 1] != ' ' || stop == 0 || input[stop - 1] != ' ') destination[w++] = ' ';
+            int run = input.Slice(stop).IndexOfAnyExcept(HtmlWhitespace);
+            if (run < 0) return w;
+            i = stop + run;
+        }
+        return w;
+    }
+
+    /// <summary>Trims HTML whitespace from both ends and collapses each inner run to one space (U+00A0 is kept).</summary>
+    [SkipLocalsInit]
+    internal static string NormalizeHtml(ReadOnlySpan<char> input)
+    {
+        int start = input.IndexOfAnyExcept(HtmlWhitespace);
+        if (start < 0) return string.Empty;
+        int end = input.LastIndexOfAnyExcept(HtmlWhitespace);
+        var trimmed = input.Slice(start, end - start + 1);
+        if (IsCollapsedHtml(trimmed)) return trimmed.ToString();
 
         char[]? rented = null;
-        int capacity = input.Length + 2;
-        Span<char> buffer = capacity <= 512 ? stackalloc char[512] : (rented = ArrayPool<char>.Shared.Rent(capacity));
+        Span<char> buffer = trimmed.Length <= 512 ? stackalloc char[512] : (rented = ArrayPool<char>.Shared.Rent(trimmed.Length));
         try
         {
-            int pos = 0;
-            if (lead) buffer[pos++] = ' ';
-            pos += NormalizeIntoSpan(input, buffer.Slice(pos));
-            if (trail) buffer[pos++] = ' ';
-            return new string(buffer.Slice(0, pos));
+            return new string(buffer.Slice(0, CollapseHtmlWhitespace(trimmed, buffer)));
         }
         finally
         {

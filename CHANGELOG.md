@@ -2,6 +2,16 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## Unreleased
+
+### Fixed
+
+- **`&nbsp;` and other Unicode spaces are kept in text.** Text was collapsed and trimmed with `char.IsWhiteSpace`, so `<p>&nbsp;lead</p>` lost its leading space and `a&nbsp;&nbsp;b` became `a b`. Only HTML whitespace (space, tab, LF, FF, CR) is collapsed now, as in browsers and AngleSharp; this also applies to `Document.Title`, `ToPlainText()` and tag-name scanning. The public `TextNormalizer.Normalize` is unchanged.
+
+### Changed
+
+- **Parsing is about 30% faster and allocates about 19% less on real pages** (18 pages, 985 KB, steady state: 6.5–6.8 → 4.4–5.4 ms and 5,546 → 4,471 KB per pass; the benchmark app's `alloc` mode shows `NkkinParser_Parse` at 4.37 MB against 9.57 MB for AngleSharp and 12.21 MB for HtmlAgilityPack). Body text is decoded and collapsed straight from the tokenizer's span into one stack or pooled buffer, and collapsing copies whole runs between whitespace instead of one character at a time. Apart from the `&nbsp;` fix, the tree is the same as 4.0.0's on the corpus and 4,000 random documents and fragments.
+
 ## 4.0.0
 
 Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a fifth to a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.

@@ -308,7 +308,7 @@ public ref struct HtmlTokenizer
                 if (c is '>' or '/') break;
                 continue;
             }
-            if (char.IsWhiteSpace(c)) break;
+            if (HtmlUtils.IsHtmlSpace(c)) break;
         }
         return i;
     }

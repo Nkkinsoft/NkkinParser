@@ -327,7 +327,7 @@ public sealed class Document : Node
         {
             var title = Head is { } head ? FirstDescendant(head, "title") : null;
             title ??= DocumentElement is { } root ? FirstDescendant(root, "title") : null;
-            return title is null ? string.Empty : TextNormalizer.Normalize(title.TextContent);
+            return title is null ? string.Empty : TextNormalizer.NormalizeHtml(title.TextContent);
         }
     }
 
