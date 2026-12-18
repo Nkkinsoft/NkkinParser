@@ -29,7 +29,7 @@ public enum NodeType : byte
 }
 
 /// <summary>Base class of all DOM nodes.</summary>
-public abstract class Node
+public abstract partial class Node
 {
     /// <summary>The kind of this node.</summary>
     public NodeType NodeType { get; init; }
@@ -283,7 +283,7 @@ public abstract class Node
 }
 
 /// <summary>The root of a parsed document.</summary>
-public sealed class Document : Node
+public sealed partial class Document : Node
 {
     /// <summary>The root html element, or null.</summary>
     public Element? DocumentElement { get; internal set; }
@@ -404,7 +404,7 @@ public sealed class Document : Node
 }
 
 /// <summary>An HTML element.</summary>
-public sealed class Element : Node
+public sealed partial class Element : Node
 {
     /// <summary>The tag name: lower-cased for HTML elements, with the camelCase spelling restored for SVG elements such as <c>foreignObject</c>.</summary>
     public string TagName { get; set; } = string.Empty;

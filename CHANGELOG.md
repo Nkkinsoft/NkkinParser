@@ -2,6 +2,12 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## Unreleased
+
+### Added
+
+- **The DOM standard's lookups and editing shortcuts**, under their browser names: `Document.GetElementById`, `GetElementsByTagName` and `GetElementsByClassName` (on documents and elements, returning `ImmutableArray<Element>` like `QuerySelectorAll`); `Append`, `Prepend`, `ReplaceChildren`, `Before`, `After` and `ReplaceWith` taking several nodes; `Element.InsertAdjacentHtml`, `InsertAdjacentElement` and `InsertAdjacentText` with a new `AdjacentPosition` enum (HTML is parsed in the right context, so `<td>` works next to a cell); `SetOuterHtml`, `ToggleClass`, `Wrap`, `Unwrap` and `Normalize`. The edits check every node before moving any, and the lookups skip template content like the other document walks. On a 5,000-card document the lookups take 0.17–0.27 ms against 0.44–0.59 ms for AngleSharp's (about 2–3× faster) and 1.1–7.1 ms for HtmlAgilityPack's XPath equivalents, and `GetElementsByClassName` is about a third faster than the same `QuerySelectorAll`; on the 18-page corpus they return the same elements as the matching selectors in all 1,260 checks.
+
 ## 4.0.0
 
 Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a fifth to a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.

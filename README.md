@@ -134,6 +134,22 @@ var copy = (Element)card.CloneNode();       // deep copy, detached
 string html = card.OuterHtml;               // serialize the edited tree
 ```
 
+The DOM standard's shortcuts are there too, under their browser names:
+
+```csharp
+Element? search = document.GetElementById("search");
+var featured = document.GetElementsByClassName("card featured");   // every class must match
+var rows = table.GetElementsByTagName("tr");
+
+card.Append(document.CreateElement("hr"), document.CreateTextNode("end"));   // also Prepend, ReplaceChildren
+card.Before(banner);                                                         // also After, ReplaceWith(a, b, c)
+row.InsertAdjacentHtml(AdjacentPosition.AfterEnd, "<tr><td>new</td></tr>");  // parsed in the row's context
+card.ToggleClass("open");
+card.QuerySelector("b")?.Wrap(document.CreateElement("mark"));
+card.QuerySelector("font")?.Unwrap();                                        // keep the children, drop the tag
+card.Normalize();                                                            // merge adjacent text nodes
+```
+
 Edits keep the tree valid: inserting a node into itself or its own descendant throws, and a moved node is detached from its old position first. Queries see edits immediately; a `DocumentIndex` built before an edit does not, so build a new one afterwards.
 
 ### Links and readable text
