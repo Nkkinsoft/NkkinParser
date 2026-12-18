@@ -2,6 +2,12 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## Unreleased
+
+### Added
+
+- **HTML to Markdown** (`node.ToMarkdown(options)`, `NkkinParser.Markdown.MarkdownOptions`): CommonMark with GitHub's pipe tables (alignment from `align` or `text-align`, `colspan` padded, `|` escaped), `~~strikethrough~~` and `[x]` task lists. Headings, paragraphs, block quotes, nested and numbered lists (`start`, `value`, a list placed directly in a list is indented under the item before it), fenced code blocks with the language from a `language-*`/`lang-*` class, inline code, emphasis, links and images resolved against `<base href>`. Markdown syntax in text is escaped, empty formatting writes nothing, a link around a heading links the heading, and icon links fall back to their `aria-label`. Checked by rendering the output back with Markdig: the text matches the original on 18 real pages and 3,000 random documents (apart from GitHub's `\|` inside code in table cells). About 60 times faster than ReverseMarkdown on the real-page corpus (15 ms and 10 MB against 949 ms and 1 GB) and 2.9 times faster with a quarter of the allocations on a generated article (`MarkdownBenchmark`).
+
 ## 4.0.0
 
 Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a fifth to a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.

@@ -17,6 +17,8 @@
     <PackageReference Include="HtmlKit" Version="1.3.0" />
     <PackageReference Include="AngleSharp.XPath" Version="2.0.7" />
     <PackageReference Include="HtmlSanitizer" Version="11.0.88" />
+    <!-- The usual .NET HTML-to-Markdown converter (built on HtmlAgilityPack), for MarkdownBenchmark. -->
+    <PackageReference Include="ReverseMarkdown" Version="4.6.0" />
     <ProjectReference Include="..\NkkinParser\NkkinParser.csproj" />
   </ItemGroup>
 </Project>
