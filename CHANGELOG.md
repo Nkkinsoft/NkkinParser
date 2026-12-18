@@ -2,24 +2,9 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
-## Unreleased
-
-### Added
-
-- **HTML to Markdown** (`node.ToMarkdown(options)`, `NkkinParser.Markdown.MarkdownOptions`): CommonMark with GitHub's pipe tables (alignment from `align` or `text-align`, `colspan` padded, `|` escaped), `~~strikethrough~~` and `[x]` task lists. Headings, paragraphs, block quotes, nested and numbered lists (`start`, `value`, a list placed directly in a list is indented under the item before it), fenced code blocks with the language from a `language-*`/`lang-*` class, inline code, emphasis, links and images resolved against `<base href>`. Markdown syntax in text is escaped, empty formatting writes nothing, a link around a heading links the heading, and icon links fall back to their `aria-label`. Checked by rendering the output back with Markdig: the text matches the original on 18 real pages and 3,000 random documents (apart from GitHub's `\|` inside code in table cells). About 60 times faster than ReverseMarkdown on the real-page corpus (15 ms and 10 MB against 949 ms and 1 GB) and 2.9 times faster with a quarter of the allocations on a generated article (`MarkdownBenchmark`).
-
-### Changed
-
-- **Parsing is about 30% faster and allocates about 19% less on real pages** (18 pages, 985 KB, steady state: 6.5–6.8 → 4.4–5.4 ms and 5,546 → 4,471 KB per pass; the benchmark app's `alloc` mode shows `NkkinParser_Parse` at 4.37 MB against 9.57 MB for AngleSharp and 12.21 MB for HtmlAgilityPack). Body text is decoded and collapsed straight from the tokenizer's span into one stack or pooled buffer, and collapsing copies whole runs between whitespace instead of one character at a time. Apart from the `&nbsp;` fix, the tree is the same as 4.0.0's on the corpus and 4,000 random documents and fragments.
-
-### Fixed
-
-- **`&nbsp;` and other Unicode spaces are kept in text.** Text was collapsed and trimmed with `char.IsWhiteSpace`, so `<p>&nbsp;lead</p>` lost its leading space and `a&nbsp;&nbsp;b` became `a b`. Only HTML whitespace (space, tab, LF, FF, CR) is collapsed now, as in browsers and AngleSharp; this also applies to `Document.Title`, `ToPlainText()` and tag-name scanning. The public `TextNormalizer.Normalize` is unchanged.
-- **A space next to an inline element is no longer lost.** `<b>Note: </b>text` read `Note:text` and `<b> spaced </b>word` read `spacedword`: the trim that drops spaces at block edges treated the end of an inline element as a block edge. It now looks through inline elements, so a space stays when text follows on the same line and is dropped only at a real block boundary (`<p><b> x</b>`, `<div>x </div>`). Where two spaces meet across an inline boundary, the first is kept.
-
 ## 4.0.0
 
-Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a fifth to a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.
+Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Also adds XPath 1.0, CSS token-stream queries (`HtmlStreamQuery`), an allow-list HTML sanitizer, extraction helpers, HTML-to-Markdown (`ToMarkdown`), DOM standard lookup/editing shortcuts, and faster text handling with ~30% less latency and ~19% lower allocations on top of the 4.0 tree builder improvements.
 
 ### Upgrading from 3.x
 
@@ -32,6 +17,9 @@ No public API was removed (package validation checks this against 3.1.0), but th
 - `<select>` content is parsed as ordinary markup, and `<noscript>` in the head as markup.
 
 ### Added
+
+- **HTML to Markdown** (`node.ToMarkdown(options)`, `NkkinParser.Markdown.MarkdownOptions`): CommonMark with GitHub's pipe tables (alignment from `align` or `text-align`, `colspan` padded, `|` escaped), `~~strikethrough~~` and `[x]` task lists. Headings, paragraphs, block quotes, nested and numbered lists (`start`, `value`, a list placed directly in a list is indented under the item before it), fenced code blocks with the language from a `language-*`/`lang-*` class, inline code, emphasis, links and images resolved against `<base href>`. Markdown syntax in text is escaped, empty formatting writes nothing, a link around a heading links the heading, and icon links fall back to their `aria-label`. Checked by rendering the output back with Markdig: the text matches the original on 18 real pages and 3,000 random documents (apart from GitHub's `\|` inside code in table cells). About 60 times faster than ReverseMarkdown on the real-page corpus (15 ms and 10 MB against 949 ms and 1 GB) and 2.9 times faster with a quarter of the allocations on a generated article (`MarkdownBenchmark`).
+- **The DOM standard's lookups and editing shortcuts**, under their browser names: `Document.GetElementById`, `GetElementsByTagName` and `GetElementsByClassName` (on documents and elements, returning `ImmutableArray<Element>` like `QuerySelectorAll`); `Append`, `Prepend`, `ReplaceChildren`, `Before`, `After` and `ReplaceWith` taking several nodes; `Element.InsertAdjacentHtml`, `InsertAdjacentElement` and `InsertAdjacentText` with a new `AdjacentPosition` enum (HTML is parsed in the right context, so `<td>` works next to a cell); `SetOuterHtml`, `ToggleClass`, `Wrap`, `Unwrap` and `Normalize`. The edits check every node before moving any, and the lookups skip template content like the other document walks. On a 5,000-card document the lookups take 0.17–0.27 ms against 0.44–0.59 ms for AngleSharp's (about 2–3× faster) and 1.1–7.1 ms for HtmlAgilityPack's XPath equivalents, and `GetElementsByClassName` is about a third faster than the same `QuerySelectorAll`; on the 18-page corpus they return the same elements as the matching selectors in all 1,260 checks.
 
 - **Real-page benchmarks** (`RealPageBenchmark`, `RealPageStreamingBenchmark`): parse, parse bytes, parse + selectors and parse + serialize against AngleSharp, HtmlAgilityPack (with Fizzler) and HtmlKit's tokenizer, on a corpus named by `NKKIN_CORPUS`. The benchmark app also has `alloc` (allocation cross-check) and `verify` (selector counts per library) modes.
 - **`tools/BrowserBaseline`**: an optional Playwright tool that times Chromium's parser on the same pages and compares its selector counts with NkkinParser's.
@@ -47,6 +35,7 @@ No public API was removed (package validation checks this against 3.1.0), but th
 
 ### Changed
 
+- **Parsing is about 30% faster and allocates about 19% less on real pages** (beyond the 20–26% reduction already gained in the new tree builder: 18 pages, 985 KB, steady state: 6.5–6.8 → 4.4–5.4 ms and 5,546 → 4,471 KB per pass; `NkkinParser_Parse` at 4.37 MB vs 9.57 MB for AngleSharp and 12.21 MB for HtmlAgilityPack). Body text is decoded and collapsed straight from the tokenizer's span into one stack or pooled buffer, and collapsing copies whole runs between whitespace instead of one character at a time.
 - **Parsing allocates 20–26% less and runs 7–22% faster on real pages** (29 pages, 5.9 MB, against the new tree builder without these changes: parse 45.0 → 33.5 MB and 55 → 51 ms, parse + selectors 47.3 → 35.8 MB and 136 → 106 ms, parse + serialize 56.5 → 44.9 MB and 95 → 79 ms). Attributes are read into a reused scratch collection and stored at their exact size, an element creates its attribute collection only when something asks for it, and text is decoded and collapsed in one pass into a single string (or none, when it is already collapsed). The tree is the same as before these changes on 29 real pages and 4,000 random documents and fragments.
 - **Comments and processing instructions after `</body>` or `</html>`** go where the standard puts them: inside `<html>` after `</body>`, and at the document level after `</html>` (they used to be appended to the body).
 - **`<?...>` markup** was a comment node; it is now a `ProcessingInstruction` (see above). Code that looked for these as `Comment` nodes needs to check for the new type.
@@ -56,6 +45,8 @@ No public API was removed (package validation checks this against 3.1.0), but th
 
 ### Fixed
 
+- **`&nbsp;` and other Unicode spaces are kept in text.** Only HTML whitespace (space, tab, LF, FF, CR) is collapsed now, as in browsers and AngleSharp; this also applies to `Document.Title`, `ToPlainText()` and tag-name scanning. The public `TextNormalizer.Normalize` is unchanged.
+- **A space next to an inline element is no longer lost.** `<b>Note: </b>text` stays `'Note: text'`; the trim looks through inline elements and drops a space only at real block boundaries.
 - `TextNormalizer.NormalizeIntoSpan` corrupted text runs of 16 or more characters.
 - `HtmlTokenizer.GetAttributes` now clears the collection for a token too short to hold attributes.
 - Foreign content (`<svg>`, `<math>`) inside tables, scope boundaries at MathML and SVG integration points, `<font color>` leaving SVG, and `xlink:`/`xml:` attributes only being namespaced where the standard says.
