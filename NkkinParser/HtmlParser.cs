@@ -676,8 +676,10 @@ public sealed partial class HtmlParser : IDisposable
                     _hasEdgeSpace = true;
                 }
             }
-            else if (previous is Element e && IsInlineElement(e.TagName))
+            else if ((previous is Element e && IsInlineElement(e.TagName))
+                     || (previous is null && parent is Element { } inline && IsInlineElement(inline.TagName)))
             {
+                // "x<i> </i>y": the space may sit between inline content; TrimBlockEdgeWhitespace decides.
                 InsertText(parent, before, " ");
                 _hasEdgeSpace = true;
             }
@@ -724,8 +726,10 @@ public sealed partial class HtmlParser : IDisposable
         InsertAt(parent, before, text);
     }
 
-    // Removes the edge spaces InsertCharacters kept where they end up at a block boundary
-    // (start/end of a parent, or next to a non-inline element). Iterative, like all tree walks.
+    // Removes the edge spaces InsertCharacters kept where they end up at a block boundary, looking
+    // through inline elements as a browser lays the line out: "<b>Note: </b>text" keeps its space,
+    // "<p><b> x</b>" and "<div>x </div>" lose theirs, and of two spaces that meet across an inline
+    // boundary ("a <b> b</b>") only the first stays. Iterative, like all tree walks.
     private static void TrimBlockEdgeWhitespace(Node root)
     {
         Node? node = root.FirstChild;
@@ -739,8 +743,9 @@ public sealed partial class HtmlParser : IDisposable
             if (node is Text t && t.Parent is Element p && !IsWhitespacePreserving(p))
             {
                 var data = t.Data;
-                bool startEdge = data.Length > 0 && data[0] == ' ' && !IsInlineNeighbour(t.PreviousSibling);
-                bool endEdge = data.Length > 0 && data[^1] == ' ' && !IsInlineNeighbour(t.NextSibling);
+                bool startEdge = data.Length > 0 && data[0] == ' '
+                    && (PreviousInlineContent(t) is not { } before || (before is Text bt && bt.Data[^1] == ' '));
+                bool endEdge = data.Length > 0 && data[^1] == ' ' && NextInlineContent(t) is null;
                 if (startEdge || endEdge)
                 {
                     int s = startEdge ? 1 : 0;
@@ -769,8 +774,73 @@ public sealed partial class HtmlParser : IDisposable
         return null;
     }
 
-    private static bool IsInlineNeighbour(Node? n) =>
-        n is Text || (n is Element e && IsInlineElement(e.TagName));
+    // The content just before `node` on the same line: the nearest non-empty text or childless inline
+    // element (img, input, an empty span), reached through inline elements in both directions; null at
+    // a block boundary (the start of a block parent, or a non-inline element such as <br> or <div>).
+    // Comments are looked through.
+    private static Node? PreviousInlineContent(Node node)
+    {
+        Node n = node;
+        while (true)
+        {
+            Node? sibling = n.PreviousSibling;
+            if (sibling is null)
+            {
+                if (n.Parent is Element { } parent && IsInlineElement(parent.TagName)) { n = parent; continue; }
+                return null;
+            }
+            n = sibling;
+            while (true)
+            {
+                if (n is Text text)
+                {
+                    if (text.Data.Length > 0) return text;
+                    break;
+                }
+                if (n is Element element)
+                {
+                    if (!IsInlineElement(element.TagName)) return null;
+                    if (element.LastChild is not { } last) return element; // img, input, an empty span
+                    n = last;
+                    continue;
+                }
+                break; // comment or processing instruction: look before it
+            }
+        }
+    }
+
+    // The content just after `node` on the same line; see PreviousInlineContent. A space-only text node
+    // is looked through too: it has not been trimmed yet, and it keeps its space only when content follows.
+    private static Node? NextInlineContent(Node node)
+    {
+        Node n = node;
+        while (true)
+        {
+            Node? sibling = n.NextSibling;
+            if (sibling is null)
+            {
+                if (n.Parent is Element { } parent && IsInlineElement(parent.TagName)) { n = parent; continue; }
+                return null;
+            }
+            n = sibling;
+            while (true)
+            {
+                if (n is Text text)
+                {
+                    if (text.Data.AsSpan().IndexOfAnyExcept(' ') >= 0) return text;
+                    break;
+                }
+                if (n is Element element)
+                {
+                    if (!IsInlineElement(element.TagName)) return null;
+                    if (element.FirstChild is not { } first) return element;
+                    n = first;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
 
     private static bool IsWhitespacePreserving(Element e) =>
         e.Namespace == ElementNamespace.Html && e.TagName is "script" or "style" or "textarea" or "pre" or "listing" or "xmp" or "plaintext";

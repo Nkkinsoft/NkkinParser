@@ -107,4 +107,25 @@ public class HtmlWhitespaceTests
             Assert.Equal(expected.Trim(' '), TextNormalizer.NormalizeHtml(input));
         }
     }
+
+    [Theory]
+    [InlineData("<p><b>Note: </b>text</p>", "Note: text")]
+    [InlineData("<p><b> spaced </b>word</p>", "spaced word")]
+    [InlineData("<p>x<i> </i>y</p>", "x y")]
+    [InlineData("<p>a <b> b</b></p>", "a b")]
+    [InlineData("<p><b> x</b></p>", "x")]
+    [InlineData("<div>x </div>", "x")]
+    [InlineData("<p>a<span><b>b </b></span>c</p>", "ab c")]
+    [InlineData("<p>see <img alt=x> here</p>", "see  here")]
+    public void SpaceAtInlineBoundary_IsKeptOnce(string html, string expected)
+    {
+        Assert.Equal(expected, BodyText(html));
+    }
+
+    [Fact]
+    public void SpaceBeforeClosingInlineAtBlockEnd_IsDropped()
+    {
+        var doc = Parse("<footer><a href=x>\nEdit this page\n</a>\n</footer>");
+        Assert.Equal("Edit this page", doc.QuerySelector("a")!.TextContent);
+    }
 }

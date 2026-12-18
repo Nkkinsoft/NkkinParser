@@ -7,6 +7,7 @@ This project follows [Semantic Versioning](https://semver.org/). There were no t
 ### Fixed
 
 - **`&nbsp;` and other Unicode spaces are kept in text.** Text was collapsed and trimmed with `char.IsWhiteSpace`, so `<p>&nbsp;lead</p>` lost its leading space and `a&nbsp;&nbsp;b` became `a b`. Only HTML whitespace (space, tab, LF, FF, CR) is collapsed now, as in browsers and AngleSharp; this also applies to `Document.Title`, `ToPlainText()` and tag-name scanning. The public `TextNormalizer.Normalize` is unchanged.
+- **A space next to an inline element is no longer lost.** `<b>Note: </b>text` read `Note:text` and `<b> spaced </b>word` read `spacedword`: the trim that drops spaces at block edges treated the end of an inline element as a block edge. It now looks through inline elements, so a space stays when text follows on the same line and is dropped only at a real block boundary (`<p><b> x</b>`, `<div>x </div>`). Where two spaces meet across an inline boundary, the first is kept.
 
 ### Changed
 
