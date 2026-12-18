@@ -131,7 +131,8 @@ public class SanitizerTests
                 }
             }
         }
-        Assert.Empty(body.Descendants().OfType<Comment>());
+        Assert.DoesNotContain(body.ChildNodes, n => n is Comment);
+        Assert.DoesNotContain(body.Descendants().SelectMany(e => e.ChildNodes), n => n is Comment);
     }
 
     [Theory]
