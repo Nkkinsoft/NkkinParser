@@ -4,14 +4,18 @@ This project follows [Semantic Versioning](https://semver.org/). There were no t
 
 ## Unreleased
 
-### Fixed
+### Added
 
-- **`&nbsp;` and other Unicode spaces are kept in text.** Text was collapsed and trimmed with `char.IsWhiteSpace`, so `<p>&nbsp;lead</p>` lost its leading space and `a&nbsp;&nbsp;b` became `a b`. Only HTML whitespace (space, tab, LF, FF, CR) is collapsed now, as in browsers and AngleSharp; this also applies to `Document.Title`, `ToPlainText()` and tag-name scanning. The public `TextNormalizer.Normalize` is unchanged.
-- **A space next to an inline element is no longer lost.** `<b>Note: </b>text` read `Note:text` and `<b> spaced </b>word` read `spacedword`: the trim that drops spaces at block edges treated the end of an inline element as a block edge. It now looks through inline elements, so a space stays when text follows on the same line and is dropped only at a real block boundary (`<p><b> x</b>`, `<div>x </div>`). Where two spaces meet across an inline boundary, the first is kept.
+- **HTML to Markdown** (`node.ToMarkdown(options)`, `NkkinParser.Markdown.MarkdownOptions`): CommonMark with GitHub's pipe tables (alignment from `align` or `text-align`, `colspan` padded, `|` escaped), `~~strikethrough~~` and `[x]` task lists. Headings, paragraphs, block quotes, nested and numbered lists (`start`, `value`, a list placed directly in a list is indented under the item before it), fenced code blocks with the language from a `language-*`/`lang-*` class, inline code, emphasis, links and images resolved against `<base href>`. Markdown syntax in text is escaped, empty formatting writes nothing, a link around a heading links the heading, and icon links fall back to their `aria-label`. Checked by rendering the output back with Markdig: the text matches the original on 18 real pages and 3,000 random documents (apart from GitHub's `\|` inside code in table cells). About 60 times faster than ReverseMarkdown on the real-page corpus (15 ms and 10 MB against 949 ms and 1 GB) and 2.9 times faster with a quarter of the allocations on a generated article (`MarkdownBenchmark`).
 
 ### Changed
 
 - **Parsing is about 30% faster and allocates about 19% less on real pages** (18 pages, 985 KB, steady state: 6.5–6.8 → 4.4–5.4 ms and 5,546 → 4,471 KB per pass; the benchmark app's `alloc` mode shows `NkkinParser_Parse` at 4.37 MB against 9.57 MB for AngleSharp and 12.21 MB for HtmlAgilityPack). Body text is decoded and collapsed straight from the tokenizer's span into one stack or pooled buffer, and collapsing copies whole runs between whitespace instead of one character at a time. Apart from the `&nbsp;` fix, the tree is the same as 4.0.0's on the corpus and 4,000 random documents and fragments.
+
+### Fixed
+
+- **`&nbsp;` and other Unicode spaces are kept in text.** Text was collapsed and trimmed with `char.IsWhiteSpace`, so `<p>&nbsp;lead</p>` lost its leading space and `a&nbsp;&nbsp;b` became `a b`. Only HTML whitespace (space, tab, LF, FF, CR) is collapsed now, as in browsers and AngleSharp; this also applies to `Document.Title`, `ToPlainText()` and tag-name scanning. The public `TextNormalizer.Normalize` is unchanged.
+- **A space next to an inline element is no longer lost.** `<b>Note: </b>text` read `Note:text` and `<b> spaced </b>word` read `spacedword`: the trim that drops spaces at block edges treated the end of an inline element as a block edge. It now looks through inline elements, so a space stays when text follows on the same line and is dropped only at a real block boundary (`<p><b> x</b>`, `<div>x </div>`). Where two spaces meet across an inline boundary, the first is kept.
 
 ## 4.0.0
 
