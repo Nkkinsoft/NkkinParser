@@ -2,6 +2,16 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## Unreleased
+
+### Added
+
+- **Serializer options and writer output.** `HtmlSerializerOptions` adds indented output (`Indent`, `IndentChars`, `NewLine`; preset `HtmlSerializerOptions.Pretty`) and smaller output (`OmitComments`, `OmitEmptyAttributeValues`, `OmitAttributeQuotes`; preset `HtmlSerializerOptions.Minified`). Line breaks go only where the parser drops whitespace, so the pretty output parses back to the same tree, and the minified output to the same tree without comments; both are checked on 250,000 random documents and the real-page corpus. `HtmlSerializer.Serialize(node, TextWriter, ...)` and `SerializeAsync` write in 16K-character chunks instead of building one string. BENCH_PLACEHOLDER
+
+### Fixed
+
+- **Text inside an SVG `<script>` or `<style>` is escaped on output.** Only the HTML elements of those names are raw text; inside `<svg>` they hold ordinary text, so `a &lt; b` there was written as `a < b` and could reparse as markup.
+
 ## 4.0.0
 
 Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Parsing also got faster and allocates about a fifth to a quarter less (see Changed), with real-page benchmarks against AngleSharp and HtmlAgilityPack.

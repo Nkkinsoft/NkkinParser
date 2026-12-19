@@ -110,6 +110,20 @@ var cells = HtmlParser.ParseFragment("<td>1<td>2", "tr");          // detached n
 
 Text and attribute values are entity-escaped on output; `script`, `style`, `xmp`, `iframe`, `noembed`, `noframes`, `plaintext` and `noscript` content is written verbatim.
 
+`HtmlSerializerOptions` changes the output, and a `TextWriter` overload writes large documents in chunks instead of one big string:
+
+```csharp
+string pretty = HtmlSerializer.Serialize(document, HtmlSerializerOptions.Pretty);     // indented
+string small  = HtmlSerializer.Serialize(document, HtmlSerializerOptions.Minified);   // no comments, fewer quotes
+var custom = new HtmlSerializerOptions { Indent = true, IndentChars = "\t", OmitComments = true };
+
+using var file = new StreamWriter("page.html");
+HtmlSerializer.Serialize(document, file, HtmlSerializerOptions.Pretty);
+await HtmlSerializer.SerializeAsync(document, response.Writer);                       // for writers that need async
+```
+
+Indentation only goes where whitespace carries no meaning (between block elements; never inside `pre`, `textarea`, `script`, inline elements or SVG), so the pretty output parses back to the same tree. The minified output parses to the same elements and text, without the comments.
+
 ### Navigating and editing the DOM
 
 ```csharp
