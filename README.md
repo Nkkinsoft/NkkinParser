@@ -106,6 +106,14 @@ article.InnerHtml = "<h2>New</h2><p>Replaced content</p>";       // parsed as th
 var cells = HtmlParser.ParseFragment("<td>1<td>2", "tr");          // detached nodes, parsed for a <tr> context
 ```
 
+Values straight from a selector, as in Scrapy and Parsel:
+
+```csharp
+var links  = document.QueryValues("a::attr(href)");     // the href of every link that has one
+var parts  = document.QueryValues("h1::text");          // the text nodes directly inside each h1
+string? price = document.QueryValue(".price");          // the first match's whole text, or null
+```
+
 `ParseFragment` and the `InnerHtml` setter follow the standard fragment algorithm: the context decides how the markup is read, so bare `<td>` cells are valid in a `tr`, `textarea`/`script` content stays text, and `svg` parses SVG elements.
 
 Text and attribute values are entity-escaped on output; `script`, `style`, `xmp`, `iframe`, `noembed`, `noframes` and `plaintext` content is written verbatim (`noscript` content is markup, because the parser works with scripting off, so its text is escaped).
