@@ -11,6 +11,7 @@ This project follows [Semantic Versioning](https://semver.org/). There were no t
 ### Fixed
 
 - **Text inside an SVG `<script>` or `<style>` is escaped on output.** Only the HTML elements of those names are raw text; inside `<svg>` they hold ordinary text, so `a &lt; b` there was written as `a < b` and could reparse as markup.
+- **Text inside `<noscript>` is escaped on output.** It was written verbatim, as a browser with scripting on would, but the parser works with scripting off, where `<noscript>` holds markup: `a &lt;i&gt; b` there reparsed as an `<i>` element.
 
 ## 4.0.0
 
