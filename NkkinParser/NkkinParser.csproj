@@ -18,8 +18,8 @@
     <!-- Package metadata -->
     <PackageId>NkkinParser</PackageId>
     <Title>NkkinParser</Title>
-    <Version>4.0.0</Version>
-    <PackageReleaseNotes>4.0.0: tree construction rewritten as the HTML standard's insertion modes (html5lib: 100% of 1,740 document and 206 fragment cases); XPath 1.0 queries, CSS queries on the token stream (HtmlStreamQuery), allow-list HtmlSanitizer, extraction helpers (tables, links, images, metadata), CommonMark/GFM HTML-to-Markdown (ToMarkdown), DOM standard lookups and editing shortcuts, preserved &amp;nbsp;/inline whitespace, and 30%+ faster parsing with fewer allocations. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
+    <Version>4.1.0</Version>
+    <PackageReleaseNotes>4.1.0: reader view (ExtractArticle), form reading with ready-to-submit values (ExtractForms), Scrapy-style ::text / ::attr() value queries on the DOM and the token stream, eight more pseudo-classes (:lang(), :dir(), :default, :in-range, :out-of-range, :open, :heading, :defined), pretty and minified serializer output and TextWriter/async writing, 1.5–4× faster selector lists and :has(), and escaping fixes for SVG script/style and noscript text. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <Authors>Nkkinsoft</Authors>
     <Owners>Nkkinsoft</Owners>
     <Copyright>Copyright (c) 2026 Nkkinsoft</Copyright>
@@ -42,9 +42,8 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true' or '$(TF_BUILD)' == 'true'">true</ContinuousIntegrationBuild>
     <Deterministic>true</Deterministic>
     <EnablePackageValidation>true</EnablePackageValidation>
-    <!-- Compare the public API with the last published package, 3.1.0: 4.0.0 changes behaviour
-         (see CHANGELOG.md) but must only add to the API. -->
-    <PackageValidationBaselineVersion>3.1.0</PackageValidationBaselineVersion>
+    <!-- Compare the public API with the last published package, 4.0.0: a minor release must only add to it. -->
+    <PackageValidationBaselineVersion>4.0.0</PackageValidationBaselineVersion>
 
     <!-- XML docs for the public API (CS1591 is no longer suppressed). -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
