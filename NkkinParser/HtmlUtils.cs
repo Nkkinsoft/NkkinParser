@@ -98,10 +98,12 @@ internal static class HtmlUtils
             or "s" or "samp" or "select" or "small" or "span" or "strike" or "strong" or "sub" or "sup" or "time"
             or "tt" or "u" or "var" or "nobr";
 
-    // Elements whose text children are serialized verbatim, never entity-escaped.
+    // Elements whose text children are serialized verbatim, never entity-escaped. Not <noscript>: the
+    // standard writes it verbatim only when scripting is on, and the parser works with scripting off,
+    // so its content is markup and text inside it must be escaped to reparse as text.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsRawTextContainer(string tag) =>
-        tag is "script" or "style" or "xmp" or "iframe" or "noembed" or "noframes" or "plaintext" or "noscript";
+        tag is "script" or "style" or "xmp" or "iframe" or "noembed" or "noframes" or "plaintext";
 
     public static readonly SearchValues<char> TextEscapeChars = SearchValues.Create("&<>");
     public static readonly SearchValues<char> AttributeEscapeChars = SearchValues.Create("&<>\"");

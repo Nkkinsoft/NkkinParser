@@ -79,4 +79,19 @@ public class SerializationTests
 
         Assert.Equal(s1, s2);
     }
+
+    [Theory]
+    [InlineData("<body><p>t<noscript>a &lt;i&gt; b</noscript>", "a <i> b")]
+    [InlineData("<body><noscript>&lt;b&gt;x&lt;/b&gt; &amp;</noscript>", "<b>x</b> &")]
+    public void NoscriptText_IsEscaped_AndReparsesAsText(string html, string text)
+    {
+        // The parser works with scripting off, so <noscript> holds markup and its text must be escaped.
+        var doc = HtmlParser.Parse(html);
+        var noscript = doc.QuerySelector("noscript")!;
+        Assert.Equal(text, noscript.TextContent);
+
+        var reparsed = HtmlParser.Parse(HtmlSerializer.Serialize(doc)).QuerySelector("noscript")!;
+        Assert.Equal(text, reparsed.TextContent);
+        Assert.Null(reparsed.FirstElementChild);
+    }
 }

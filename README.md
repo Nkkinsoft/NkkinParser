@@ -108,7 +108,7 @@ var cells = HtmlParser.ParseFragment("<td>1<td>2", "tr");          // detached n
 
 `ParseFragment` and the `InnerHtml` setter follow the standard fragment algorithm: the context decides how the markup is read, so bare `<td>` cells are valid in a `tr`, `textarea`/`script` content stays text, and `svg` parses SVG elements.
 
-Text and attribute values are entity-escaped on output; `script`, `style`, `xmp`, `iframe`, `noembed`, `noframes`, `plaintext` and `noscript` content is written verbatim.
+Text and attribute values are entity-escaped on output; `script`, `style`, `xmp`, `iframe`, `noembed`, `noframes` and `plaintext` content is written verbatim (`noscript` content is markup, because the parser works with scripting off, so its text is escaped).
 
 `HtmlSerializerOptions` changes the output, and a `TextWriter` overload writes large documents in chunks instead of one big string:
 
