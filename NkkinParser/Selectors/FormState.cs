@@ -90,6 +90,101 @@ internal static class FormState
         return !element.ReadAttributes.TryGetSpan("value", out var value) || value.IsEmpty;
     }
 
+    // :default: checked checkboxes and radios, selected options, and the first submit button of a form.
+    public static bool IsDefault(Element element)
+    {
+        if (element.Namespace != ElementNamespace.Html) return false;
+        var attributes = element.ReadAttributes;
+        switch (element.TagName)
+        {
+            case "option":
+                return attributes.Contains("selected");
+            case "input" when InputType(element) is "checkbox" or "radio":
+                return attributes.Contains("checked");
+        }
+        if (!IsSubmitButton(element)) return false;
+
+        // The form owner: the form named by the form attribute, else the nearest form ancestor.
+        Element? form = null;
+        if (attributes.TryGetSpan("form", out var formId) && !formId.IsEmpty)
+        {
+            var root = element.OwnerDocument;
+            if (root is not null)
+            {
+                var walker = new Node.ElementWalker(root);
+                for (var e = walker.Next(); e is not null; e = walker.Next())
+                    if (e.TagName == "form" && e.ReadAttributes.TryGetSpan("id", out var id) && id.SequenceEqual(formId)) { form = e; break; }
+            }
+        }
+        else
+        {
+            form = element.Closest("form");
+        }
+        if (form is null) return false;
+
+        // The first submit button in tree order whose form owner is that form.
+        var inForm = new Node.ElementWalker(form.OwnerDocument is { } doc ? doc : form);
+        for (var e = inForm.Next(); e is not null; e = inForm.Next())
+        {
+            if (!IsSubmitButton(e)) continue;
+            bool sameOwner = e.ReadAttributes.TryGetSpan("form", out var otherForm) && !otherForm.IsEmpty
+                ? form.ReadAttributes.TryGetSpan("id", out var formOwnId) && formOwnId.SequenceEqual(otherForm)
+                : form.Contains(e);
+            if (sameOwner) return ReferenceEquals(e, element);
+        }
+        return false;
+    }
+
+    private static bool IsSubmitButton(Element element) =>
+        element.Namespace == ElementNamespace.Html && element.TagName switch
+        {
+            "button" => !element.ReadAttributes.TryGetSpan("type", out var type) || type.IsEmpty
+                        || type.Trim().Equals("submit", StringComparison.OrdinalIgnoreCase)
+                        || !(type.Trim().Equals("button", StringComparison.OrdinalIgnoreCase) || type.Trim().Equals("reset", StringComparison.OrdinalIgnoreCase)),
+            "input" => InputType(element) is "submit" or "image",
+            _ => false,
+        };
+
+    public enum Range { None, In, Out }
+
+    // :in-range / :out-of-range: inputs whose type has range limits, with a min or max. An empty or
+    // unparsable value is in range, as in browsers (no underflow or overflow can be shown).
+    public static Range RangeState(Element element)
+    {
+        if (element.Namespace != ElementNamespace.Html || element.TagName != "input") return Range.None;
+        string type = InputType(element);
+        bool numeric = type is "number" or "range";
+        bool dateLike = type is "date" or "month" or "week" or "time" or "datetime-local";
+        if (!numeric && !dateLike) return Range.None;
+
+        var attributes = element.ReadAttributes;
+        attributes.TryGetSpan("min", out var min);
+        attributes.TryGetSpan("max", out var max);
+        min = min.Trim();
+        max = max.Trim();
+        if (min.IsEmpty && max.IsEmpty) return type == "range" ? Range.In : Range.None; // range defaults to 0..100
+        if (IsDisabled(element) || attributes.Contains("readonly")) return Range.None; // not validated
+
+        if (!attributes.TryGetSpan("value", out var value) || value.Trim().IsEmpty) return Range.In;
+        value = value.Trim();
+
+        if (numeric)
+        {
+            if (!double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v)) return Range.In;
+            if (!min.IsEmpty && double.TryParse(min, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var lo) && v < lo) return Range.Out;
+            if (!max.IsEmpty && double.TryParse(max, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var hi) && v > hi) return Range.Out;
+            return Range.In;
+        }
+
+        // Valid date, month, week, time and local date-time strings of one type compare in text order;
+        // a time range with min after max wraps around midnight.
+        bool reversedTime = type == "time" && !min.IsEmpty && !max.IsEmpty && min.SequenceCompareTo(max) > 0;
+        if (reversedTime) return value.SequenceCompareTo(min) >= 0 || value.SequenceCompareTo(max) <= 0 ? Range.In : Range.Out;
+        if (!min.IsEmpty && value.SequenceCompareTo(min) < 0) return Range.Out;
+        if (!max.IsEmpty && value.SequenceCompareTo(max) > 0) return Range.Out;
+        return Range.In;
+    }
+
     // The input's type, lower-cased, with the missing/unknown default of "text".
     private static string InputType(Element input)
     {
