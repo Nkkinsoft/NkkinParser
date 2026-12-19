@@ -226,4 +226,41 @@ public class StreamQueryTests
             Assert.Equal(expected, actual);
         }
     }
+
+    private const string ValuesPage = """
+        <html><body><h1 id=t>Main <b>title</b> here</h1>
+        <ul><li><a href="/a">A</a></li><li><a href="/b">B</a></li><li><a>none</a></li></ul>
+        <h2>Sub one</h2><p>text &amp; more</p><h2>Sub two</h2></body></html>
+        """;
+
+    [Theory]
+    [InlineData("a::attr(href)")]
+    [InlineData("h1::text")]
+    [InlineData("h1 *::text")]
+    [InlineData("h2::text, h1::text")]
+    [InlineData("h2::text, a::attr(href)")]
+    [InlineData("p")]
+    [InlineData("li")]
+    public void QueryValues_MatchTheDomVersion(string selector)
+    {
+        var dom = HtmlParser.Parse(ValuesPage).QueryValues(selector).ToArray();
+        Assert.Equal(dom, HtmlStreamQuery.QueryValues(ValuesPage, selector).ToArray());
+        Assert.NotEmpty(dom);
+    }
+
+    [Fact]
+    public void QueryValue_FirstOrNull()
+    {
+        Assert.Equal("/a", HtmlStreamQuery.QueryValue(ValuesPage, "a::attr(href)"));
+        Assert.Equal("text & more", HtmlStreamQuery.QueryValue(ValuesPage, "p"));
+        Assert.Null(HtmlStreamQuery.QueryValue(ValuesPage, "table"));
+        Assert.Null(HtmlStreamQuery.QueryValue(ValuesPage, "a::attr(title)"));
+    }
+
+    [Fact]
+    public void QueryValues_NeedAnElementSelector()
+    {
+        Assert.Throws<ArgumentException>(() => HtmlStreamQuery.QueryValues(ValuesPage, "::text"));
+        Assert.Throws<ArgumentException>(() => HtmlStreamQuery.QueryValues(ValuesPage, "p::before"));
+    }
 }
