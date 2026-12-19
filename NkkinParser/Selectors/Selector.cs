@@ -87,7 +87,23 @@ public enum PseudoClassType : byte
     /// <summary>Extension (as in jQuery): <c>:contains("text")</c> matches elements whose text contains the argument (case-sensitive).</summary>
     Contains,
     /// <summary><c>:placeholder-shown</c>: an input or textarea with a <c>placeholder</c> and an empty value.</summary>
-    PlaceholderShown
+    PlaceholderShown,
+    /// <summary><c>:lang(en, "de-*")</c>: the element's language (the nearest <c>lang</c> or <c>xml:lang</c>) matches one of the ranges.</summary>
+    Lang,
+    /// <summary><c>:dir(ltr)</c> or <c>:dir(rtl)</c>: the element's direction from the nearest <c>dir</c> attribute (<c>auto</c> looks at the text).</summary>
+    Dir,
+    /// <summary><c>:default</c>: a checkbox or radio with <c>checked</c>, an option with <c>selected</c>, or a form's first submit button.</summary>
+    Default,
+    /// <summary><c>:in-range</c>: a number, range or date-like input with <c>min</c>/<c>max</c> whose value is within them.</summary>
+    InRange,
+    /// <summary><c>:out-of-range</c>: a number, range or date-like input whose value is below <c>min</c> or above <c>max</c>.</summary>
+    OutOfRange,
+    /// <summary><c>:open</c>: a <c>details</c> or <c>dialog</c> element with the <c>open</c> attribute.</summary>
+    Open,
+    /// <summary><c>:heading</c> and <c>:heading(1, 2)</c>: <c>h1</c>–<c>h6</c>, or only the given levels.</summary>
+    Heading,
+    /// <summary><c>:defined</c>: every element except custom elements (names with a hyphen), since no script defines them.</summary>
+    Defined
 }
 
 /// <summary>A pseudo-class condition such as <c>:nth-child(2n+1)</c>.</summary>
