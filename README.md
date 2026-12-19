@@ -284,6 +284,21 @@ sanitizer.SanitizeChildren(document.Body!);                 // or clean a parsed
 
 Allow-list based and safe by default: formatting, structure, tables, links and images are kept; script, style, iframes, objects, forms, `<svg>`/`<math>`, comments and every `on*` attribute go; URLs must be relative or use `http`, `https`, `mailto` or `tel` (checked the way browsers read them, after entities, tabs and control characters); `style` keeps only listed properties whose values load nothing (no `url()`, `expression()`, escapes or comments); `target` links get `rel="noopener noreferrer"`. The input goes through the same HTML5 parser, and the output is checked to parse back to the same tree, so mutation XSS through misnested markup cannot slip a second meaning past it. The tests run 85 known XSS vectors (OWASP, html5sec, mutation XSS) and 35,000 random tag soups. With default settings it is about 3.4 times faster than Ganss.Xss HtmlSanitizer and allocates a quarter of the memory.
 
+### Reader view: the main article
+
+```csharp
+Article? article = document.ExtractArticle();          // null when the page has no text to speak of
+if (article is not null)
+{
+    Console.WriteLine(article.Title);                   // "Floods close the valley road" (site name removed)
+    Console.WriteLine(article.Byline);                  // "By Sam Rivera"
+    string text = article.Text;                         // readable text, also .Html and .ToMarkdown()
+    Element content = article.Content;                  // a cleaned copy: the document itself is unchanged
+}
+```
+
+`ExtractArticle` finds the main content the way reader views do, with the scoring approach of Arc90's and Mozilla's Readability: paragraphs score by length and commas and pass their score to their containers, class and id names that sound like content or boilerplate weigh the score, link-heavy blocks lose it, and the best container is kept with the siblings that score close to it. Navigation, sidebars, footers, comments, share buttons, forms, scripts and hidden elements go; `<pre>` blocks, figures and data tables stay. Links and images get absolute URLs. `ArticleOptions` sets the minimum text length, URL resolution and whether to keep `class`/`id`. With parsing included, it runs 5–7.5× faster than SmartReader (a C# port of Readability.js on AngleSharp) with a sixth of the allocations: 0.15 ms against 1.13 ms on a generated news page, 31 ms against 159 ms on the 18-page corpus (`ArticleBenchmark`), and it finds the same words on the documentation pages.
+
 ### Extracting tables, links and metadata
 
 ```csharp
