@@ -122,6 +122,61 @@ public static class HtmlStreamQuery
     }
 
     /// <summary>
+    /// Scrapy/Parsel-style values straight from the text, without building a DOM, like
+    /// <see cref="QueryValueExtensions.QueryValues"/>: <c>"a::attr(href)"</c> reads the attribute from each
+    /// matching start tag, <c>"h1::text"</c> the text nodes directly inside each match, and a selector without
+    /// a pseudo-element each match's whole text. Each branch of a list needs an element selector (there is no
+    /// root to read a bare <c>::text</c> from).
+    /// </summary>
+    /// <exception cref="ArgumentException">A branch has no element selector or an unknown pseudo-element.</exception>
+    public static ImmutableArray<string> QueryValues(ReadOnlySpan<char> html, string selector)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        var branches = QueryValueExtensions.Parse(selector);
+        foreach (var branch in branches)
+            if (branch.Selector is null) throw new ArgumentException("Each branch needs an element selector before its pseudo-element.", nameof(selector));
+
+        var values = ImmutableArray.CreateBuilder<string>();
+        bool shared = branches.Length > 1 && branches.All(b => b.Read == branches[0].Read && b.Attribute == branches[0].Attribute);
+        if (shared || branches.Length == 1)
+        {
+            ReadBranch(html, string.Join(", ", branches.Select(b => b.Selector)), branches[0], values);
+        }
+        else
+        {
+            foreach (var branch in branches) ReadBranch(html, branch.Selector!, branch, values);
+        }
+        return values.DrainToImmutable();
+    }
+
+    /// <summary>The first value <see cref="QueryValues"/> would return, or null.</summary>
+    public static string? QueryValue(ReadOnlySpan<char> html, string selector)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        var branches = QueryValueExtensions.Parse(selector);
+        // A whole-text query needs only the first match, and reading stops once it ends.
+        if (branches is [{ Selector: { } only, Read: QueryValueExtensions.Read.TextContent }])
+            return QuerySelector(html, only)?.TextContent;
+        var all = QueryValues(html, selector);
+        return all.Length > 0 ? all[0] : null;
+    }
+
+    private static void ReadBranch(ReadOnlySpan<char> html, string selector, QueryValueExtensions.Branch branch, ImmutableArray<string>.Builder values)
+    {
+        if (branch.Read == QueryValueExtensions.Read.Attribute)
+        {
+            // Start tags hold the attributes: no subtree is captured.
+            string name = branch.Attribute!;
+            StreamQueryEngine.Run(html, selector, StreamQueryEngine.Mode.Attribute, null, element =>
+            {
+                if (element.GetAttribute(name) is { } value) values.Add(value);
+            });
+            return;
+        }
+        foreach (var element in QuerySelectorAll(html, selector)) QueryValueExtensions.Collect(element, branch, values);
+    }
+
+    /// <summary>
     /// Calls <paramref name="handler"/> for each element matching <paramref name="selector"/>, when the
     /// element ends (so an element is reported after the matches it contains; <see cref="StreamMatch.Index"/>
     /// gives the document order). Returns the number of matches reported.
