@@ -21,6 +21,29 @@ public static class ExtractionExtensions
     public static Article? ExtractArticle(this Document document, ArticleOptions? options = null) =>
         ArticleExtractor.Extract(document, options);
 
+    /// <summary>
+    /// Every <c>form</c> under <paramref name="root"/>, in document order, with its action URL, method and
+    /// fields (see <see cref="HtmlForm"/>). Template content is skipped.
+    /// </summary>
+    public static ImmutableArray<HtmlForm> ExtractForms(this Node root)
+    {
+        ArgumentNullException.ThrowIfNull(root);
+        var builder = ImmutableArray.CreateBuilder<HtmlForm>();
+        foreach (var element in Elements(root))
+            if (element is { Namespace: ElementNamespace.Html, TagName: "form" }) builder.Add(HtmlForm.Read(element));
+        return builder.ToImmutable();
+    }
+
+    /// <summary>Reads this <c>form</c> element (see <see cref="HtmlForm"/>).</summary>
+    /// <exception cref="ArgumentException">The element is not a <c>form</c>.</exception>
+    public static HtmlForm ReadForm(this Element form)
+    {
+        ArgumentNullException.ThrowIfNull(form);
+        if (form is not { Namespace: ElementNamespace.Html, TagName: "form" })
+            throw new ArgumentException("The element is not a form.", nameof(form));
+        return HtmlForm.Read(form);
+    }
+
     /// <summary>Reads this <c>table</c> element into rows of cell texts (see <see cref="HtmlTable"/>).</summary>
     /// <exception cref="ArgumentException">The element is not a <c>table</c>.</exception>
     public static HtmlTable ReadTable(this Element table) => HtmlTable.Read(table);

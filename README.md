@@ -292,6 +292,19 @@ sanitizer.SanitizeChildren(document.Body!);                 // or clean a parsed
 
 Allow-list based and safe by default: formatting, structure, tables, links and images are kept; script, style, iframes, objects, forms, `<svg>`/`<math>`, comments and every `on*` attribute go; URLs must be relative or use `http`, `https`, `mailto` or `tel` (checked the way browsers read them, after entities, tabs and control characters); `style` keeps only listed properties whose values load nothing (no `url()`, `expression()`, escapes or comments); `target` links get `rel="noopener noreferrer"`. The input goes through the same HTML5 parser, and the output is checked to parse back to the same tree, so mutation XSS through misnested markup cannot slip a second meaning past it. The tests run 85 known XSS vectors (OWASP, html5sec, mutation XSS) and 35,000 random tag soups. With default settings it is about 3.4 times faster than Ganss.Xss HtmlSanitizer and allocates a quarter of the memory.
 
+### Forms
+
+```csharp
+var search = document.ExtractForms().First(f => f.Id == "search");
+Uri? action = search.Action;                               // resolved, like links
+string? query = search["q"]?.Value;                        // fields with kind, type, value, options, checked/disabled
+var pairs = search.GetSubmission(new Dictionary<string, string?> { ["q"] = "blue boots" }, submitter: "go");
+string body = search.ToUrlEncoded();                       // a=1&b=x+y, ready to POST
+Uri? next = search.GetRequestUri();                        // for a GET form: the action with the query filled in
+```
+
+`GetSubmission` follows the browser's rules, like Scrapy's `FormRequest.from_response`: named, enabled controls only; checkboxes and radios when checked; the selected options of a select (its first enabled option when none is selected); buttons only for the submitter you name; controls outside the form that point at it with `form="id"` included, and `datalist` contents left out. Values you pass replace the page's, and new names go at the end.
+
 ### Reader view: the main article
 
 ```csharp
