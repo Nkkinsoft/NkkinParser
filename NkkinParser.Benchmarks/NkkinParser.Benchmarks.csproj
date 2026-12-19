@@ -19,6 +19,8 @@
     <PackageReference Include="HtmlSanitizer" Version="11.0.88" />
     <!-- The usual .NET HTML-to-Markdown converter (built on HtmlAgilityPack), for MarkdownBenchmark. -->
     <PackageReference Include="ReverseMarkdown" Version="4.6.0" />
+    <!-- Reader-view extraction comparison (ArticleBenchmark); a C# port of Mozilla Readability on AngleSharp. -->
+    <PackageReference Include="SmartReader" Version="0.12.0" />
     <ProjectReference Include="..\NkkinParser\NkkinParser.csproj" />
   </ItemGroup>
 </Project>

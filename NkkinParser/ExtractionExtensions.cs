@@ -13,6 +13,14 @@ public static class ExtractionExtensions
         return PageMetadata.Read(document);
     }
 
+    /// <summary>
+    /// Finds the page's main content, the way reader views do: the article text without navigation,
+    /// sidebars, footers, comments, share buttons and ads, with its title, byline and excerpt. Returns null
+    /// when the page has no text to speak of. The document is not changed: the content is a copy.
+    /// </summary>
+    public static Article? ExtractArticle(this Document document, ArticleOptions? options = null) =>
+        ArticleExtractor.Extract(document, options);
+
     /// <summary>Reads this <c>table</c> element into rows of cell texts (see <see cref="HtmlTable"/>).</summary>
     /// <exception cref="ArgumentException">The element is not a <c>table</c>.</exception>
     public static HtmlTable ReadTable(this Element table) => HtmlTable.Read(table);
