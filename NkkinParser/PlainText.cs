@@ -118,14 +118,14 @@ public static class PlainTextExtensions
             int i = 0;
             while (i < data.Length)
             {
-                if (char.IsWhiteSpace(data[i]))
+                if (HtmlUtils.IsHtmlSpace(data[i]))
                 {
-                    while (i < data.Length && char.IsWhiteSpace(data[i])) i++;
+                    while (i < data.Length && HtmlUtils.IsHtmlSpace(data[i])) i++;
                     if (_sb.Length > 0) _pendingSpace = true;
                     continue;
                 }
                 int start = i;
-                while (i < data.Length && !char.IsWhiteSpace(data[i])) i++;
+                while (i < data.Length && !HtmlUtils.IsHtmlSpace(data[i])) i++;
                 Flush();
                 _sb.Append(data, start, i - start);
             }

@@ -1,3 +1,4 @@
+using System.Buffers;
 ﻿using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -278,6 +279,11 @@ public sealed partial class HtmlParser : IDisposable
                 case HtmlTokenKind.Text:
                 {
                     var span = token.Value;
+                    if (!skipNewline && CanInsertBodyTextDirectly() && !IsCData(span))
+                    {
+                        BodyCharacters(span);
+                        break;
+                    }
                     string text = IsCData(span) ? span.ToString() : HtmlEntityDecoder.Decode(span);
                     if (skipNewline) text = DropLeadingNewline(text);
                     if (text.Length > 0) ProcessCharacters(text);
@@ -374,7 +380,7 @@ public sealed partial class HtmlParser : IDisposable
                 if (skipNewline) content = DropLeadingNewline(content);
                 break;
             case "title":
-                content = TextNormalizer.Normalize(HtmlEntityDecoder.Decode(raw).AsSpan());
+                content = TextNormalizer.NormalizeHtml(HtmlEntityDecoder.Decode(raw).AsSpan());
                 break;
             default:
                 // Script/style source is never altered.
@@ -635,47 +641,82 @@ public sealed partial class HtmlParser : IDisposable
 
     private void InsertCharacters(string text)
     {
-        var (parent, before) = AppropriatePlace(null);
-        if (parent is Document) return; // text is never a child of the document
-        Node? previous = before is null ? parent.LastChild : before.PreviousSibling;
-
         if (_verbatimText || _openPre > 0)
         {
+            var (parent, before) = AppropriatePlace(null);
+            if (parent is Document) return; // text is never a child of the document
+            Node? previous = before is null ? parent.LastChild : before.PreviousSibling;
             if (previous is Text verbatim) verbatim.Data += text;
             else InsertText(parent, before, text);
             return;
         }
+        InsertCollapsedText(text.AsSpan(), text);
+    }
 
-        if (TextNormalizer.IsWhiteSpaceOnly(text))
+    // Inserts text with its whitespace runs collapsed to one space each. The edge spaces stay (see
+    // TrimBlockEdgeWhitespace), a whitespace-only run survives only after inline content, and text that
+    // lands after a text node merges into it. `source`, when given, is a string holding `text`; it becomes
+    // the node's data as is when nothing needs collapsing, so that case allocates nothing.
+    // `scratch`, when at least as long as `text`, is collapsed into instead of a new buffer; it may be the
+    // same memory as `text`.
+    [SkipLocalsInit]
+    private void InsertCollapsedText(ReadOnlySpan<char> text, string? source, Span<char> scratch = default)
+    {
+        var (parent, before) = AppropriatePlace(null);
+        if (parent is Document) return; // text is never a child of the document
+        Node? previous = before is null ? parent.LastChild : before.PreviousSibling;
+
+        if (TextNormalizer.IsHtmlWhitespaceOnly(text))
         {
             if (previous is Text t)
             {
-                if (t.Data.Length > 0 && !char.IsWhiteSpace(t.Data[^1]))
+                if (t.Data.Length > 0 && !HtmlUtils.IsHtmlSpace(t.Data[^1]))
                 {
                     t.Data += " ";
                     _hasEdgeSpace = true;
                 }
             }
-            else if (previous is Element e && IsInlineElement(e.TagName))
+            else if ((previous is Element e && IsInlineElement(e.TagName))
+                     || (previous is null && parent is Element { } inline && IsInlineElement(inline.TagName)))
             {
+                // "x<i> </i>y": the space may sit between inline content; TrimBlockEdgeWhitespace decides.
                 InsertText(parent, before, " ");
                 _hasEdgeSpace = true;
             }
             return;
         }
 
-        bool lead = char.IsWhiteSpace(text[0]);
-        bool trail = char.IsWhiteSpace(text[^1]);
+        bool lead = HtmlUtils.IsHtmlSpace(text[0]);
+        bool trail = HtmlUtils.IsHtmlSpace(text[^1]);
         if (lead || trail) _hasEdgeSpace = true;
-        // One pass, one string: the collapsed text with its edge spaces.
-        string normalized = TextNormalizer.NormalizeWithEdgeSpaces(text, lead, trail);
-        if (previous is Text merge)
+
+        Text? merge = previous as Text;
+        if (merge is null && source is not null && TextNormalizer.IsCollapsedHtml(text))
         {
-            if (lead && merge.Data.Length > 0 && char.IsWhiteSpace(merge.Data[^1])) normalized = normalized.Substring(1);
-            merge.Data += normalized;
+            InsertText(parent, before, source);
             return;
         }
-        InsertText(parent, before, normalized);
+
+        // One pass, one string: the collapsed text with its edge spaces.
+        char[]? rented = null;
+        Span<char> buffer = scratch.Length >= text.Length ? scratch
+            : text.Length <= 1024 ? stackalloc char[1024] : (rented = ArrayPool<char>.Shared.Rent(text.Length));
+        try
+        {
+            ReadOnlySpan<char> collapsed = buffer.Slice(0, TextNormalizer.CollapseHtmlWhitespace(text, buffer));
+            if (merge is not null)
+            {
+                string data = merge.Data;
+                if (lead && data.Length > 0 && HtmlUtils.IsHtmlSpace(data[^1])) collapsed = collapsed.Slice(1);
+                merge.Data = string.Concat(data, collapsed);
+                return;
+            }
+            InsertText(parent, before, new string(collapsed));
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
     private void InsertText(Node parent, Node? before, string data)
@@ -685,8 +726,10 @@ public sealed partial class HtmlParser : IDisposable
         InsertAt(parent, before, text);
     }
 
-    // Removes the edge spaces InsertCharacters kept where they end up at a block boundary
-    // (start/end of a parent, or next to a non-inline element). Iterative, like all tree walks.
+    // Removes the edge spaces InsertCharacters kept where they end up at a block boundary, looking
+    // through inline elements as a browser lays the line out: "<b>Note: </b>text" keeps its space,
+    // "<p><b> x</b>" and "<div>x </div>" lose theirs, and of two spaces that meet across an inline
+    // boundary ("a <b> b</b>") only the first stays. Iterative, like all tree walks.
     private static void TrimBlockEdgeWhitespace(Node root)
     {
         Node? node = root.FirstChild;
@@ -700,8 +743,9 @@ public sealed partial class HtmlParser : IDisposable
             if (node is Text t && t.Parent is Element p && !IsWhitespacePreserving(p))
             {
                 var data = t.Data;
-                bool startEdge = data.Length > 0 && data[0] == ' ' && !IsInlineNeighbour(t.PreviousSibling);
-                bool endEdge = data.Length > 0 && data[^1] == ' ' && !IsInlineNeighbour(t.NextSibling);
+                bool startEdge = data.Length > 0 && data[0] == ' '
+                    && (PreviousInlineContent(t) is not { } before || (before is Text bt && bt.Data[^1] == ' '));
+                bool endEdge = data.Length > 0 && data[^1] == ' ' && NextInlineContent(t) is null;
                 if (startEdge || endEdge)
                 {
                     int s = startEdge ? 1 : 0;
@@ -730,8 +774,73 @@ public sealed partial class HtmlParser : IDisposable
         return null;
     }
 
-    private static bool IsInlineNeighbour(Node? n) =>
-        n is Text || (n is Element e && IsInlineElement(e.TagName));
+    // The content just before `node` on the same line: the nearest non-empty text or childless inline
+    // element (img, input, an empty span), reached through inline elements in both directions; null at
+    // a block boundary (the start of a block parent, or a non-inline element such as <br> or <div>).
+    // Comments are looked through.
+    private static Node? PreviousInlineContent(Node node)
+    {
+        Node n = node;
+        while (true)
+        {
+            Node? sibling = n.PreviousSibling;
+            if (sibling is null)
+            {
+                if (n.Parent is Element { } parent && IsInlineElement(parent.TagName)) { n = parent; continue; }
+                return null;
+            }
+            n = sibling;
+            while (true)
+            {
+                if (n is Text text)
+                {
+                    if (text.Data.Length > 0) return text;
+                    break;
+                }
+                if (n is Element element)
+                {
+                    if (!IsInlineElement(element.TagName)) return null;
+                    if (element.LastChild is not { } last) return element; // img, input, an empty span
+                    n = last;
+                    continue;
+                }
+                break; // comment or processing instruction: look before it
+            }
+        }
+    }
+
+    // The content just after `node` on the same line; see PreviousInlineContent. A space-only text node
+    // is looked through too: it has not been trimmed yet, and it keeps its space only when content follows.
+    private static Node? NextInlineContent(Node node)
+    {
+        Node n = node;
+        while (true)
+        {
+            Node? sibling = n.NextSibling;
+            if (sibling is null)
+            {
+                if (n.Parent is Element { } parent && IsInlineElement(parent.TagName)) { n = parent; continue; }
+                return null;
+            }
+            n = sibling;
+            while (true)
+            {
+                if (n is Text text)
+                {
+                    if (text.Data.AsSpan().IndexOfAnyExcept(' ') >= 0) return text;
+                    break;
+                }
+                if (n is Element element)
+                {
+                    if (!IsInlineElement(element.TagName)) return null;
+                    if (element.FirstChild is not { } first) return element;
+                    n = first;
+                    continue;
+                }
+                break;
+            }
+        }
+    }
 
     private static bool IsWhitespacePreserving(Element e) =>
         e.Namespace == ElementNamespace.Html && e.TagName is "script" or "style" or "textarea" or "pre" or "listing" or "xmp" or "plaintext";

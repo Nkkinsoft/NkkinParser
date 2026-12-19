@@ -62,7 +62,7 @@ Console.WriteLine(document.ToPlainText());   // readable text, one block per lin
 | **Character references** | All 2,231 WHATWG named entities, legacy names without a semicolon (`&copy 2020`), the attribute ambiguity rule (`?a=1&copy=2` is left alone), and numeric references including emoji and invalid code points. |
 | **Encodings** | BOM, HTTP `Content-Type` charset and `<meta charset>`, in the browser's order of priority; `latin1`/`iso-8859-1`/`ascii` mean windows-1252, as in browsers. |
 | **CSS selectors** | Selectors Level 4 essentials, including `:is()`, `:where()`, `:has()` and `:nth-child(An+B of S)`, form-state pseudo-classes and CSS escapes. Compiled once and cached process-wide, optionally accelerated by a per-document index. |
-| **A DOM you can edit** | Navigation (`Children`, `Closest`, `Matches`, `Descendants()`), attribute and class editing, `AppendChild`/`InsertBefore`/`Remove`/`ReplaceWith`/`CloneNode`, URL resolution against `<base href>`, and readable-text extraction. |
+| **A DOM you can edit** | Navigation (`Children`, `Closest`, `Matches`, `Descendants()`), attribute and class editing, `AppendChild`/`InsertBefore`/`Remove`/`ReplaceWith`/`CloneNode`, URL resolution against `<base href>`, readable-text extraction and HTML-to-Markdown conversion. |
 | **Streaming** | A DOM-free pull parser, an `IAsyncEnumerable<Node>` view, and `HtmlLoader.LoadAsync(url)` with decompression and a response-size cap. |
 | **Built for throughput** | `ReadOnlySpan<char>` tokenizer, BCL-vectorized scanning (`IndexOf`/`SearchValues`), interned names, one-buffer attribute storage, arena allocation with opt-in node pooling. Tree walks are iterative, so 100,000-level-deep input cannot overflow the stack. |
 
@@ -148,6 +148,22 @@ var copy = (Element)card.CloneNode();       // deep copy, detached
 string html = card.OuterHtml;               // serialize the edited tree
 ```
 
+The DOM standard's shortcuts are there too, under their browser names:
+
+```csharp
+Element? search = document.GetElementById("search");
+var featured = document.GetElementsByClassName("card featured");   // every class must match
+var rows = table.GetElementsByTagName("tr");
+
+card.Append(document.CreateElement("hr"), document.CreateTextNode("end"));   // also Prepend, ReplaceChildren
+card.Before(banner);                                                         // also After, ReplaceWith(a, b, c)
+row.InsertAdjacentHtml(AdjacentPosition.AfterEnd, "<tr><td>new</td></tr>");  // parsed in the row's context
+card.ToggleClass("open");
+card.QuerySelector("b")?.Wrap(document.CreateElement("mark"));
+card.QuerySelector("font")?.Unwrap();                                        // keep the children, drop the tag
+card.Normalize();                                                            // merge adjacent text nodes
+```
+
 Edits keep the tree valid: inserting a node into itself or its own descendant throws, and a moved node is detached from its old position first. Queries see edits immediately; a `DocumentIndex` built before an edit does not, so build a new one afterwards.
 
 ### Links and readable text
@@ -163,6 +179,28 @@ string text = document.QuerySelector("article")!.ToPlainText();
 ```
 
 `TextContent` stays the raw concatenation of every text node, as in the DOM standard.
+
+### HTML to Markdown
+
+```csharp
+using NkkinParser.Markdown; // for MarkdownOptions
+
+string md = document.QuerySelector("article")!.ToMarkdown();
+// # Title
+//
+// Some **bold** text with a [link](https://example.com/news/next) and `code`.
+//
+// - nested
+//   - lists
+//
+// ```csharp
+// var x = 1;
+// ```
+
+string compact = document.ToMarkdown(new MarkdownOptions { BulletMarker = '*', ResolveUrls = false });
+```
+
+`ToMarkdown()` writes CommonMark with GitHub's pipe tables, `~~strikethrough~~` and `[x]` task lists: headings, paragraphs, block quotes, nested lists, fenced code blocks (the language comes from a `language-*` class), emphasis, links and images (made absolute against `<base href>`). Text that would read as Markdown syntax (`1.`, `#`, `*`, `[`…) is escaped, so the output renders back to the same text. Scripts, styles, templates, form controls and media are left out, a link around a heading (a card) links the heading, and an icon link without text uses its `aria-label`. On the 18-page corpus it runs about 60 times faster than ReverseMarkdown with 1% of the memory (15 ms and 10 MB against 949 ms and 1 GB); on a generated article it is 2.9 times faster with a quarter of the allocations.
 
 ### Repeated queries: index the document
 

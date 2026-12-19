@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace NkkinParser;
@@ -211,6 +213,44 @@ public sealed partial class HtmlParser
         ReconstructActiveFormattingElements();
         InsertCharacters(text);
         if (_framesetOk && HasNonSpace(text)) _framesetOk = false;
+    }
+
+    // The common case of a text token, taken without the per-mode dispatch: text in body, a cell or a
+    // caption whose adjusted current node is HTML and that is not preformatted. It is decoded and
+    // collapsed in one buffer, so the token costs one string (none when it merges into a text node).
+    private bool CanInsertBodyTextDirectly() =>
+        _mode is Mode.InBody or Mode.InCell or Mode.InCaption
+        && !_verbatimText && _openPre == 0
+        && AdjustedCurrentNode is { Namespace: Html };
+
+    [SkipLocalsInit]
+    private void BodyCharacters(ReadOnlySpan<char> raw)
+    {
+        int amp = raw.IndexOf('&');
+        if (amp < 0)
+        {
+            if (raw.IndexOf('\0') >= 0) { BodyCharacters(raw.ToString()); return; }
+            ReconstructActiveFormattingElements();
+            InsertCollapsedText(raw, source: null);
+            if (_framesetOk && !TextNormalizer.IsHtmlWhitespaceOnly(raw)) _framesetOk = false;
+            return;
+        }
+
+        char[]? rented = null;
+        Span<char> buffer = raw.Length <= 1024 ? stackalloc char[1024] : (rented = ArrayPool<char>.Shared.Rent(raw.Length));
+        try
+        {
+            ReadOnlySpan<char> text = buffer.Slice(0, HtmlEntityDecoder.DecodeIntoSpan(raw, buffer));
+            if (text.IndexOf('\0') >= 0) { BodyCharacters(text.ToString()); return; }
+            ReconstructActiveFormattingElements();
+            bool nonSpace = !TextNormalizer.IsHtmlWhitespaceOnly(text);
+            InsertCollapsedText(text, source: null, scratch: buffer); // collapses in place
+            if (_framesetOk && nonSpace) _framesetOk = false;
+        }
+        finally
+        {
+            if (rented != null) ArrayPool<char>.Shared.Return(rented);
+        }
     }
 
     private void FosterParentedCharacters(string text)

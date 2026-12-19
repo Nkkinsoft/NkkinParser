@@ -14,7 +14,7 @@ internal static class HtmlUtils
         int i = 0;
         while (i < tag.Length && (tag[i] == '<' || tag[i] == '/')) i++;
         int start = i;
-        while (i < tag.Length && !char.IsWhiteSpace(tag[i]) && tag[i] != '>' && tag[i] != '/') i++;
+        while (i < tag.Length && !IsHtmlSpace(tag[i]) && tag[i] != '>' && tag[i] != '/') i++;
         return tag.Slice(start, i - start);
     }
 
