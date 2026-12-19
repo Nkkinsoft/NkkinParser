@@ -12,6 +12,9 @@ namespace NkkinParser.Selectors;
 public sealed class CompiledSelector
 {
     private readonly Selector[] _roots;
+    // The subject (rightmost) tag of each branch, or null when the branch accepts any tag: checked
+    // before a branch is tried, so a list such as "h1, h2, h3" costs a few string compares per element.
+    private readonly string?[] _subjectTags;
 
     /// <summary>Parses <paramref name="selector"/> (a comma-separated selector list).</summary>
     public CompiledSelector(string selector) : this(CssSelectorParser.ParseList(selector.AsSpan()))
@@ -25,6 +28,9 @@ public sealed class CompiledSelector
     internal CompiledSelector(Selector[] roots)
     {
         _roots = roots;
+        _subjectTags = new string?[roots.Length];
+        for (int i = 0; i < roots.Length; i++)
+            _subjectTags[i] = roots[i].Compound.TagName is { Length: > 0 } tag && tag != "*" ? tag : null;
     }
 
     /// <summary>Returns every matching element in document order.</summary>
@@ -204,12 +210,22 @@ public sealed class CompiledSelector
     // queries leave it null, where :scope means the root element.
     private bool MatchesAny(Element element, Element? scope)
     {
-        foreach (var root in _roots)
+        var roots = _roots;
+        var tags = _subjectTags;
+        string tagName = element.TagName;
+        for (int i = 0; i < roots.Length; i++)
         {
-            if (MatchesInternal(element, root, scope)) return true;
+            if (tags[i] is { } tag && !SameTag(tagName, tag)) continue;
+            if (MatchesInternal(element, roots[i], scope)) return true;
         }
         return false;
     }
+
+    // Tag names compare ASCII case-insensitively (foreign elements keep their camelCase); the length
+    // check rejects most pairs before any character is compared.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    private static bool SameTag(string a, string b) =>
+        a.Length == b.Length && (ReferenceEquals(a, b) || string.Equals(a, b, StringComparison.OrdinalIgnoreCase));
 
     private static bool MatchesInternal(Element element, Selector selector, Element? scope)
     {
@@ -487,8 +503,40 @@ public sealed class CompiledSelector
     // sibling branches by a later sibling or something inside one.
     private static bool HasRelative(Element element, Selector[] branches)
     {
-        bool needDescendants = false, needSiblings = false;
+        // A branch with one step after :scope (":scope > a", ":scope + a", ":scope ~ a") can only match
+        // a child or a following sibling itself, so it is checked there without walking any subtree.
+        // Longer branches (and plain descendants) share one walk of the subtree and of the siblings.
+        bool anyShort = false, anyDeep = false;
         foreach (var branch in branches)
+        {
+            if (!IsOneStep(branch))
+            {
+                anyDeep = true;
+                continue;
+            }
+            anyShort = true;
+            switch (branch.Combinator)
+            {
+                case Combinator.Child:
+                    if (element.IsTemplate) break;
+                    for (var child = element.FirstChild; child != null; child = child.NextSibling)
+                        if (child is Element c && MatchesInternal(c, branch, element)) return true;
+                    break;
+                case Combinator.NextSibling:
+                    if (NextElementSibling(element) is { } next && MatchesInternal(next, branch, element)) return true;
+                    break;
+                default:
+                    for (var sib = element.NextSibling; sib != null; sib = sib.NextSibling)
+                        if (sib is Element e && MatchesInternal(e, branch, element)) return true;
+                    break;
+            }
+        }
+        if (!anyDeep) return false;
+        // Mixed lists are rare; only they pay for a filtered copy.
+        var deep = anyShort ? Array.FindAll(branches, branch => !IsOneStep(branch)) : branches;
+
+        bool needDescendants = false, needSiblings = false;
+        foreach (var branch in deep)
         {
             // The chain is stored right-to-left, so the combinator next to :scope is on the link
             // whose Next is the :scope compound.
@@ -498,18 +546,21 @@ public sealed class CompiledSelector
             else needDescendants = true;
         }
 
-        if (needDescendants && element.FirstChild is not null && !element.IsTemplate && SearchSubtree(element, element, branches, includeRoot: false))
+        if (needDescendants && element.FirstChild is not null && !element.IsTemplate && SearchSubtree(element, element, deep, includeRoot: false))
             return true;
 
         if (needSiblings)
         {
             for (var sib = element.NextSibling; sib != null; sib = sib.NextSibling)
             {
-                if (sib is Element e && SearchSubtree(e, element, branches, includeRoot: true)) return true;
+                if (sib is Element e && SearchSubtree(e, element, deep, includeRoot: true)) return true;
             }
         }
         return false;
     }
+
+    private static bool IsOneStep(Selector branch) =>
+        branch.Next is { Next: null } && branch.Combinator is Combinator.Child or Combinator.NextSibling or Combinator.SubsequentSibling;
 
     // Iterative pre-order walk of root's subtree (template content is inert).
     private static bool SearchSubtree(Element root, Element scope, Selector[] branches, bool includeRoot)

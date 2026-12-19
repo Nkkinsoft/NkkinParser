@@ -389,7 +389,7 @@ var inside = template.QuerySelectorAll("li");      // template content is reacha
 | Text (extension) | `:contains("text")`: elements whose text contains the string, case-sensitive, as in jQuery |
 | Escapes | CSS escapes in names: `.md\:flex`, `.w-1\/2`, `#\31 23` |
 
-A pseudo-class the engine does not implement (`:hover`, `:focus`, …) matches **nothing**; it never silently matches everything. Tag-name matching is case-insensitive. Form-state pseudo-classes read the markup (there is no live form state), so `:checked` means "has the `checked` attribute". `:has()` scans the subtree for every element it is tested on, so put a cheap compound in front of it (`li:has(a)` rather than `:has(a)`) on big documents.
+A pseudo-class the engine does not implement (`:hover`, `:focus`, …) matches **nothing**; it never silently matches everything. Tag-name matching is case-insensitive. Form-state pseudo-classes read the markup (there is no live form state), so `:checked` means "has the `checked` attribute". `:has(> a)`, `:has(+ a)` and `:has(~ a)` look only at the children or the following siblings; other `:has()` arguments scan the subtree for every element they are tested on, so put a cheap compound in front of them (`li:has(a)` rather than `:has(a)`) on big documents.
 
 ## How the DOM behaves
 

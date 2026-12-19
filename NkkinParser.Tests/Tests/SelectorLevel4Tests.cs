@@ -149,4 +149,50 @@ public class SelectorLevel4Tests
         Assert.Empty(doc.QuerySelectorAll("a:hover"));
         Assert.Empty(doc.QuerySelectorAll("li:frobnicate(1)"));
     }
+
+    private const string Cards = """
+        <div id=d1><img id=i1><p id=p1>x</p></div>
+        <div id=d2><span><img id=i2></span></div>
+        <ul><li id=l1>a</li><li id=l2>b</li><li id=l3>c</li></ul>
+        <h2 id=h1>t</h2><p id=p2>after</p>
+        <h2 id=h2>u</h2>
+        <template id=tp><img id=i3></template>
+        <svg id=s><foreignObject id=fo><p id=p3>in</p></foreignObject><circle id="c"/></svg>
+        """;
+
+    private static List<string> CardIds(string selector)
+    {
+        var doc = HtmlParser.Parse(Cards);
+        var plain = doc.QuerySelectorAll(selector).Select(e => e.Id).ToList();
+        var indexed = doc.QuerySelectorAll(selector, new DocumentIndex(doc)).Select(e => e.Id).ToList();
+        Assert.Equal(plain, indexed);
+        Assert.Equal(plain, doc.QuerySelectorAll("*").Where(e => e.Matches(selector)).Select(e => e.Id).ToList());
+        return plain;
+    }
+
+    [Theory]
+    [InlineData("div:has(> img)", "d1")]
+    [InlineData(":has(> img)", "d1,i2's parent")]
+    [InlineData("li:has(+ li)", "l1,l2")]
+    [InlineData("li:has(~ li)", "l1,l2")]
+    [InlineData("h2:has(~ p)", "h1")]
+    [InlineData("h2:has(+ p, > b)", "h1")]
+    [InlineData("div:has(> img, span img)", "d1,d2")]
+    [InlineData("div:has(span > img, > p)", "d1,d2")]
+    [InlineData("div:has(> span > img)", "d2")]
+    [InlineData("template:has(> img)", "")]
+    [InlineData("foreignObject, circle", "fo,c")]
+    [InlineData("FOREIGNOBJECT, p", "p1,p2,fo,p3")]
+    [InlineData("h2, li, nope", "l1,l2,l3,h1,h2")]
+    public void Has_OneStepAndListBranches(string selector, string expected)
+    {
+        var ids = CardIds(selector);
+        if (expected.Contains("parent"))
+        {
+            // :has(> img) also matches the span that holds i2; it has no id.
+            Assert.Equal(new[] { "d1", "" }, ids);
+            return;
+        }
+        Assert.Equal(expected.Length == 0 ? new List<string>() : expected.Split(',').ToList(), ids);
+    }
 }
