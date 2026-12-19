@@ -2,7 +2,9 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
-## Unreleased
+## 4.1.0
+
+Adds to the 4.0.0 API without changing it; the default output of every existing method is unchanged except for the two escaping fixes below.
 
 ### Added
 
