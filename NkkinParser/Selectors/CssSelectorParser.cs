@@ -357,6 +357,22 @@ public sealed class CssSelectorParser
                     {
                         pseudoClasses.Add(new PseudoClassFilter(PseudoClassType.Contains, Unquote(arg)));
                     }
+                    else if (name is "lang" or "dir" or "heading")
+                    {
+                        // The arguments are kept as one normalised comma-separated string, read without
+                        // allocating at match time: "en,de-*" for :lang, "rtl" for :dir, "1,2" for :heading.
+                        var type = name switch { "lang" => PseudoClassType.Lang, "dir" => PseudoClassType.Dir, _ => PseudoClassType.Heading };
+                        var parts = arg.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+                            .Select(part => Unquote(part).Trim().ToLowerInvariant());
+                        string normalized = string.Join(',', parts);
+                        bool valid = type switch
+                        {
+                            PseudoClassType.Dir => normalized is "ltr" or "rtl",
+                            PseudoClassType.Heading => normalized.Split(',').All(level => level is "1" or "2" or "3" or "4" or "5" or "6"),
+                            _ => normalized.Length > 0,
+                        };
+                        pseudoClasses.Add(valid ? new PseudoClassFilter(type, normalized) : new PseudoClassFilter(PseudoClassType.Unsupported, name));
+                    }
                     else
                     {
                         pseudoClasses.Add(new PseudoClassFilter(PseudoClassType.Unsupported, name));
@@ -384,6 +400,12 @@ public sealed class CssSelectorParser
                         "read-only" => PseudoClassType.ReadOnly,
                         "read-write" => PseudoClassType.ReadWrite,
                         "placeholder-shown" => PseudoClassType.PlaceholderShown,
+                        "default" => PseudoClassType.Default,
+                        "in-range" => PseudoClassType.InRange,
+                        "out-of-range" => PseudoClassType.OutOfRange,
+                        "open" => PseudoClassType.Open,
+                        "heading" => PseudoClassType.Heading,
+                        "defined" => PseudoClassType.Defined,
                         _ => PseudoClassType.Unsupported,
                     };
                     pseudoClasses.Add(new PseudoClassFilter(type, type == PseudoClassType.Unsupported ? name : ""));

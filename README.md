@@ -368,7 +368,10 @@ var inside = template.QuerySelectorAll("li");      // template content is reacha
 | Structural pseudo-classes | `:first-child`, `:last-child`, `:only-child`, `:nth-child(an+b)`, `:nth-child(an+b of S)`, `:nth-last-child(an+b [of S])`, `:first-of-type`, `:last-of-type`, `:only-of-type`, `:nth-of-type(an+b)`, `:nth-last-of-type(an+b)`, `:empty`, `:root`, `:scope` |
 | Logical | `:not(a, b)`, `:is(a, b)`, `:where(a, b)` (also `:matches()`), and relational `:has(> a, + b, ~ c, d e)` |
 | Form state | `:checked`, `:disabled`, `:enabled` (including disabled fieldsets and optgroups), `:required`, `:optional`, `:read-only`, `:read-write`, `:placeholder-shown` |
+| Form state (more) | `:default` (checked boxes, selected options, a form's first submit button), `:in-range`, `:out-of-range` (number, range and date-like inputs against `min`/`max`) |
 | Links | `:link`, `:any-link` |
+| Language and direction | `:lang(en, "*-CH")` (nearest `lang`/`xml:lang`, RFC 4647 extended filtering), `:dir(ltr\|rtl)` (nearest `dir`; `auto` reads the text) |
+| Elements | `:heading`, `:heading(1, 2)`, `:open` (`details`/`dialog` with `open`), `:defined` (all but custom elements, since no script defines them) |
 | Text (extension) | `:contains("text")`: elements whose text contains the string, case-sensitive, as in jQuery |
 | Escapes | CSS escapes in names: `.md\:flex`, `.w-1\/2`, `#\31 23` |
 

@@ -433,6 +433,38 @@ public sealed class CompiledSelector
                     if (pc.Argument.Length > 0 && element.TextContent.IndexOf(pc.Argument, StringComparison.Ordinal) < 0) return false;
                     break;
 
+                case PseudoClassType.Lang:
+                    if (!ElementState.MatchesLang(element, pc.Argument)) return false;
+                    break;
+
+                case PseudoClassType.Dir:
+                    if (!ElementState.IsDirection(element, rtl: pc.Argument == "rtl")) return false;
+                    break;
+
+                case PseudoClassType.Default:
+                    if (!FormState.IsDefault(element)) return false;
+                    break;
+
+                case PseudoClassType.InRange:
+                    if (FormState.RangeState(element) != FormState.Range.In) return false;
+                    break;
+
+                case PseudoClassType.OutOfRange:
+                    if (FormState.RangeState(element) != FormState.Range.Out) return false;
+                    break;
+
+                case PseudoClassType.Open:
+                    if (!(element.Namespace == ElementNamespace.Html && element.TagName is "details" or "dialog" && element.ReadAttributes.Contains("open"))) return false;
+                    break;
+
+                case PseudoClassType.Heading:
+                    if (!ElementState.IsHeading(element, pc.Argument)) return false;
+                    break;
+
+                case PseudoClassType.Defined:
+                    if (element.Namespace == ElementNamespace.Html && element.TagName.Contains('-')) return false;
+                    break;
+
                 default:
                     // Pseudo-classes this engine does not implement (:hover, :checked, ...) match
                     // nothing rather than silently matching everything.
