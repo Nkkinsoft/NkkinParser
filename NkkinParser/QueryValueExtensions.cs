@@ -13,9 +13,9 @@ public static class QueryValueExtensions
     private static readonly ConcurrentDictionary<string, Branch[]> _cache = new();
     private const int CacheLimit = 512;
 
-    private enum Read : byte { TextContent, OwnText, Attribute }
+    internal enum Read : byte { TextContent, OwnText, Attribute }
 
-    private readonly record struct Branch(string? Selector, Read Read, string? Attribute);
+    internal readonly record struct Branch(string? Selector, Read Read, string? Attribute);
 
     /// <summary>
     /// The values that <paramref name="selector"/> selects under <paramref name="root"/>, in document order:
@@ -84,7 +84,7 @@ public static class QueryValueExtensions
         _ => null,
     };
 
-    private static void Collect(Node node, Branch branch, ImmutableArray<string>.Builder values)
+    internal static void Collect(Node node, Branch branch, ImmutableArray<string>.Builder values)
     {
         switch (branch.Read)
         {
@@ -101,7 +101,7 @@ public static class QueryValueExtensions
         }
     }
 
-    private static Branch[] Parse(string selector)
+    internal static Branch[] Parse(string selector)
     {
         if (_cache.TryGetValue(selector, out var cached)) return cached;
         var parts = SplitTopLevel(selector, ',');

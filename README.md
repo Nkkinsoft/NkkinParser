@@ -264,6 +264,7 @@ var hrefs = HtmlStreamQuery.SelectAttributeValues(html, "a[href]", "href"); // r
 int rows  = HtmlStreamQuery.Count(html, "table.prices tr");
 var price = HtmlStreamQuery.QuerySelector(html, "#product .price");          // stops reading at the first match
 var cards = HtmlStreamQuery.QuerySelectorAll(html, "div.card");              // detached elements with their subtrees
+var links = HtmlStreamQuery.QueryValues(html, "a::attr(href)");               // Scrapy-style values, no DOM built
 
 // Callback form: the source slice and the attributes of each match, nothing parsed unless you ask.
 HtmlStreamQuery.ForEach(html, "article h2 > a", m =>
