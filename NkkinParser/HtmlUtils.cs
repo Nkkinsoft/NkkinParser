@@ -90,6 +90,14 @@ internal static class HtmlUtils
         tag is "area" or "base" or "basefont" or "bgsound" or "br" or "col" or "embed" or "frame" or "hr" or "img" or "input"
             or "keygen" or "link" or "meta" or "param" or "source" or "track" or "wbr";
 
+    // The elements the parser's whitespace model treats as inline (whitespace next to them is kept).
+    // Must stay the same list as HtmlParser.IsInlineElement; SerializerOptionsTests checks it.
+    public static bool IsPhrasingElement(string tag) =>
+        tag is "a" or "abbr" or "b" or "bdi" or "bdo" or "big" or "button" or "cite" or "code" or "data" or "del"
+            or "dfn" or "em" or "font" or "i" or "img" or "input" or "ins" or "kbd" or "label" or "mark" or "q"
+            or "s" or "samp" or "select" or "small" or "span" or "strike" or "strong" or "sub" or "sup" or "time"
+            or "tt" or "u" or "var" or "nobr";
+
     // Elements whose text children are serialized verbatim, never entity-escaped.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static bool IsRawTextContainer(string tag) =>

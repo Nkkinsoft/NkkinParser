@@ -2,6 +2,16 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## Unreleased
+
+### Added
+
+- **Serializer options and writer output.** `HtmlSerializerOptions` adds indented output (`Indent`, `IndentChars`, `NewLine`; preset `HtmlSerializerOptions.Pretty`) and smaller output (`OmitComments`, `OmitEmptyAttributeValues`, `OmitAttributeQuotes`; preset `HtmlSerializerOptions.Minified`). Line breaks go only where the parser drops whitespace, so the pretty output parses back to the same tree, and the minified output to the same tree without comments; both are checked on 250,000 random documents and the real-page corpus. `HtmlSerializer.Serialize(node, TextWriter, ...)` and `SerializeAsync` write in 16K-character chunks instead of building one string. On a 2,000-card page and on the 18-page corpus the pretty output takes 2.0–2.9 ms against 7.6–10.6 ms for AngleSharp's `PrettyMarkupFormatter` (about 3.7–3.9× faster, an eighth of the allocations), the minified output 1.6–2.5 ms against 7.2–11.9 ms for its `MinifyMarkupFormatter`, and writing to a `TextWriter` 0.9–1.2 ms with 66–131 KB allocated, against 1.6–1.9 ms for AngleSharp, 1.4 ms and 0.8–2.1 MB for HtmlAgilityPack's `WriteTo`, and 887 KB–2 MB for building the string. The default output is unchanged in content, speed and allocations.
+
+### Fixed
+
+- **Text inside an SVG `<script>` or `<style>` is escaped on output.** Only the HTML elements of those names are raw text; inside `<svg>` they hold ordinary text, so `a &lt; b` there was written as `a < b` and could reparse as markup.
+
 ## 4.0.0
 
 Tree construction rewritten as the HTML standard's insertion modes. The parser now builds the same tree as the standard for every html5lib case: 1,740 of 1,740 document cases and 206 of 206 fragment cases, up from 896 of 957 and 115 of 125 (and the run no longer skips frameset, plaintext, processing instructions, doctype identifiers, ruby, namespaces or the new `<select>` rules). Also adds XPath 1.0, CSS token-stream queries (`HtmlStreamQuery`), an allow-list HTML sanitizer, extraction helpers, HTML-to-Markdown (`ToMarkdown`), DOM standard lookup/editing shortcuts, and faster text handling with ~30% less latency and ~19% lower allocations on top of the 4.0 tree builder improvements.
