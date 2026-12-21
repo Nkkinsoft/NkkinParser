@@ -231,13 +231,39 @@ internal sealed class XBinary(XOp op, XExpr left, XExpr right) : XExpr
                 }
                 return false;
             }
+            if (a.Nodes!.Count == 0 || b.Nodes!.Count == 0) return false;
+            double aMin = double.PositiveInfinity, aMax = double.NegativeInfinity;
+            bool aAny = false;
             foreach (var x in a.Nodes!)
             {
                 double dx = XPathConvert.StringToNumber(XPathNodes.StringValue(x));
-                foreach (var y in b.Nodes!)
-                    if (CompareNumbers(op, dx, XPathConvert.StringToNumber(XPathNodes.StringValue(y)))) return true;
+                if (double.IsNaN(dx)) continue;
+                if (!aAny || dx < aMin) aMin = dx;
+                if (!aAny || dx > aMax) aMax = dx;
+                aAny = true;
             }
-            return false;
+            if (!aAny) return false;
+
+            double bMin = double.PositiveInfinity, bMax = double.NegativeInfinity;
+            bool bAny = false;
+            foreach (var y in b.Nodes!)
+            {
+                double dy = XPathConvert.StringToNumber(XPathNodes.StringValue(y));
+                if (double.IsNaN(dy)) continue;
+                if (!bAny || dy < bMin) bMin = dy;
+                if (!bAny || dy > bMax) bMax = dy;
+                bAny = true;
+            }
+            if (!bAny) return false;
+
+            return op switch
+            {
+                XOp.Lt => aMin < bMax,
+                XOp.Lte => aMin <= bMax,
+                XOp.Gt => aMax > bMin,
+                XOp.Gte => aMax >= bMin,
+                _ => false,
+            };
         }
         if (aSet || bSet)
         {
@@ -367,8 +393,10 @@ internal sealed class XStep(XAxis axis, XNodeTest test, XExpr[] predicates)
                 if (context.IsAttribute) sorted = false;
                 else if (top is not null && XPathNodes.IsDescendantOf(context.Node, top))
                 {
-                    // Nested context: a descendant walk without positional predicates already covered it.
-                    if (descendantAxis && !HasPositionalPredicate) continue;
+                    // Nested context: a descendant walk without positional predicates already covered it,
+                    // UNLESS the nested context is a <template> (or inside one under `top`), because
+                    // CollectDescendants(top) stops at inert <template> boundaries.
+                    if (descendantAxis && !HasPositionalPredicate && !CrossesTemplate(context.Node, top)) continue;
                     sorted = false;
                 }
                 else top = context.Node;
@@ -391,6 +419,13 @@ internal sealed class XStep(XAxis axis, XNodeTest test, XExpr[] predicates)
 
         if (!sorted) XPathNodes.SortAndDedupe(output);
         return output;
+    }
+
+    private static bool CrossesTemplate(Node node, Node ancestor)
+    {
+        for (Node? n = node; n is not null && !ReferenceEquals(n, ancestor); n = n.Parent)
+            if (n is Element { IsTemplate: true }) return true;
+        return false;
     }
 
     // Filters nodes (in axis order) through each predicate in turn.
@@ -507,7 +542,7 @@ internal static class XFast
     public static bool TryAttribute(in XContext context, string name, out ReadOnlySpan<char> value)
     {
         if (!context.Node.IsAttribute && context.Node.Node is Element element)
-            return element.Attributes.TryGetSpan(name, out value);
+            return element.ReadAttributes.TryGetSpan(name, out value);
         value = default;
         return false;
     }

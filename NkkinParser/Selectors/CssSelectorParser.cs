@@ -1,13 +1,18 @@
-﻿namespace NkkinParser.Selectors;
+namespace NkkinParser.Selectors;
 
 /// <summary>Parses CSS selector text into <see cref="Selector"/> chains.</summary>
 public sealed class CssSelectorParser
 {
+    private const int MaxNestingDepth = 64;
+
     // Splits a selector list (comma-separated selectors, e.g. "a[href], div, #search") into
     // independent chains, respecting commas inside [...] / (...) / quoted strings.
     /// <summary>Parses a comma-separated selector list into one chain per branch.</summary>
-    public static Selector[] ParseList(ReadOnlySpan<char> selector)
+    public static Selector[] ParseList(ReadOnlySpan<char> selector) => ParseList(selector, 0);
+
+    private static Selector[] ParseList(ReadOnlySpan<char> selector, int nestingDepth)
     {
+        if (nestingDepth > MaxNestingDepth) return Array.Empty<Selector>();
         selector = selector.Trim();
         if (selector.IsEmpty) return Array.Empty<Selector>();
 
@@ -50,20 +55,20 @@ public sealed class CssSelectorParser
                     parenDepth--;
                     break;
                 case ',' when bracketDepth == 0 && parenDepth == 0:
-                    if (!AddChain(results, selector.Slice(start, i - start))) return Array.Empty<Selector>();
+                    if (!AddChain(results, selector.Slice(start, i - start), nestingDepth)) return Array.Empty<Selector>();
                     start = i + 1;
                     break;
             }
         }
 
         if (inQuote != '\0' || bracketDepth != 0 || parenDepth != 0 ||
-            !AddChain(results, selector.Slice(start)))
+            !AddChain(results, selector.Slice(start), nestingDepth))
             return Array.Empty<Selector>();
         return results.ToArray();
 
-        static bool AddChain(List<Selector> results, ReadOnlySpan<char> part)
+        static bool AddChain(List<Selector> results, ReadOnlySpan<char> part, int depth)
         {
-            var chain = ParseChain(part);
+            var chain = ParseChain(part, depth);
             if (chain is null) return false;
             results.Add(chain);
             return true;
@@ -71,8 +76,11 @@ public sealed class CssSelectorParser
     }
 
     /// <summary>Parses one selector (no top-level commas) into a chain, or null if it is empty or invalid.</summary>
-    public static Selector? ParseChain(ReadOnlySpan<char> selector)
+    public static Selector? ParseChain(ReadOnlySpan<char> selector) => ParseChain(selector, 0);
+
+    private static Selector? ParseChain(ReadOnlySpan<char> selector, int nestingDepth)
     {
+        if (nestingDepth > MaxNestingDepth) return null;
         selector = selector.Trim();
         if (selector.IsEmpty) return null;
 
@@ -116,6 +124,11 @@ public sealed class CssSelectorParser
 
                 if (inQuote != '\0')
                 {
+                    if (c == '\\')
+                    {
+                        i = SkipEscape(selector, i);
+                        continue;
+                    }
                     if (c == inQuote) inQuote = '\0';
                 }
                 else if (c == '\\')
@@ -173,12 +186,9 @@ public sealed class CssSelectorParser
             if (length <= 0) return null;
 
             var compoundSpan = selector.Slice(start, length).Trim();
-            var compound = ParseCompound(compoundSpan);
+            var compound = ParseCompound(compoundSpan, nestingDepth);
 
             // Build linked list: rightmost is the root
-            // For "div > p", it generates: p (root) -> div (next) with 'Child' combinator on p.
-            // Wait, the combinator belongs to the relationship BEFORE the current compound if parsing left-to-right.
-            // Let's rethink: current = new Selector(compound, Next = previous, Combinator = the one we found before this compound)
             current = new Selector(compound, combinator, current);
 
             while (i < selector.Length && char.IsWhiteSpace(selector[i])) i++;
@@ -187,7 +197,7 @@ public sealed class CssSelectorParser
         return current;
     }
 
-    private static CompoundSelector ParseCompound(ReadOnlySpan<char> span)
+    private static CompoundSelector ParseCompound(ReadOnlySpan<char> span, int nestingDepth)
     {
         string tagName = string.Empty;
         string id = string.Empty;
@@ -212,7 +222,11 @@ public sealed class CssSelectorParser
             if (c == '#')
             {
                 i++;
-                id = ReadIdentifier(span, ref i);
+                string nextId = ReadIdentifier(span, ref i);
+                if (id.Length == 0)
+                    id = nextId;
+                else if (!string.Equals(id, nextId, StringComparison.Ordinal))
+                    attributes.Add(new AttributeFilter("id", nextId, AttributeOperator.Equals));
             }
             else if (c == '.')
             {
@@ -259,12 +273,7 @@ public sealed class CssSelectorParser
                     string val;
                     if (i < span.Length && (span[i] == '\"' || span[i] == '\''))
                     {
-                        char quote = span[i];
-                        i++;
-                        int valStart = i;
-                        while (i < span.Length && span[i] != quote) i++;
-                        val = span.Slice(valStart, i - valStart).ToString();
-                        if (i < span.Length) i++; // skip quote
+                        val = ReadQuotedString(span, ref i);
                     }
                     else
                     {
@@ -306,7 +315,11 @@ public sealed class CssSelectorParser
                     while (i < span.Length && depth > 0)
                     {
                         char a = span[i];
-                        if (argQuote != '\0') { if (a == argQuote) argQuote = '\0'; }
+                        if (argQuote != '\0')
+                        {
+                            if (a == '\\') { i++; }
+                            else if (a == argQuote) argQuote = '\0';
+                        }
                         else if (a is '"' or '\'') argQuote = a;
                         else if (a == '\\') { i++; } // escaped character, e.g. a literal ')' in :contains(\))
                         else if (a == '(') depth++;
@@ -321,16 +334,22 @@ public sealed class CssSelectorParser
                     {
                         // :nth-child(An+B of S) counts only the siblings that match S.
                         Selector[]? ofSelectors = null;
+                        bool invalidOf = false;
                         if (name is "nth-child" or "nth-last-child")
                         {
                             int of = IndexOfOfKeyword(arg);
                             if (of >= 0)
                             {
-                                ofSelectors = ParseList(arg.AsSpan(of + 2));
+                                ofSelectors = ParseList(arg.AsSpan(of + 2), nestingDepth + 1);
+                                if (ofSelectors.Length == 0) invalidOf = true;
                                 arg = arg.Substring(0, of).Trim();
                             }
                         }
-                        TryParseNth(arg, out int nthA, out int nthB);
+                        if (invalidOf || !TryParseNth(arg, out int nthA, out int nthB))
+                        {
+                            nthA = 0;
+                            nthB = int.MinValue;
+                        }
                         var type = name switch
                         {
                             "nth-of-type" => PseudoClassType.NthOfType,
@@ -343,15 +362,22 @@ public sealed class CssSelectorParser
                     else if (name is "not" or "is" or "where" or "matches" or "any")
                     {
                         // These take a selector list, e.g. :not(.a, .b), :is(h1, h2).
-                        var inner = ParseList(arg.AsSpan());
-                        var type = name == "not" ? PseudoClassType.Not
-                                     : name == "where" ? PseudoClassType.Where
-                                     : PseudoClassType.Is;
-                        pseudoClasses.Add(new PseudoClassFilter(type, arg, InnerSelectors: inner));
+                        var inner = ParseList(arg.AsSpan(), nestingDepth + 1);
+                        if (inner.Length == 0)
+                        {
+                            pseudoClasses.Add(new PseudoClassFilter(PseudoClassType.Unsupported, name));
+                        }
+                        else
+                        {
+                            var type = name == "not" ? PseudoClassType.Not
+                                         : name == "where" ? PseudoClassType.Where
+                                         : PseudoClassType.Is;
+                            pseudoClasses.Add(new PseudoClassFilter(type, arg, InnerSelectors: inner));
+                        }
                     }
                     else if (name == "has")
                     {
-                        pseudoClasses.Add(new PseudoClassFilter(PseudoClassType.Has, arg, InnerSelectors: ParseRelativeList(arg)));
+                        pseudoClasses.Add(new PseudoClassFilter(PseudoClassType.Has, arg, InnerSelectors: ParseRelativeList(arg, nestingDepth + 1)));
                     }
                     else if (name == "contains")
                     {
@@ -420,10 +446,67 @@ public sealed class CssSelectorParser
         return new CompoundSelector(tagName, id, classes.ToArray(), attributes.ToArray(), pseudoClasses.ToArray());
     }
 
+    private static string ReadQuotedString(ReadOnlySpan<char> span, ref int i)
+    {
+        char quote = span[i++];
+        int valStart = i;
+        bool hasEscape = false;
+        while (i < span.Length && span[i] != quote)
+        {
+            if (span[i] == '\\')
+            {
+                hasEscape = true;
+                i = SkipEscape(span, i);
+                continue;
+            }
+            i++;
+        }
+
+        string result;
+        if (!hasEscape)
+        {
+            result = span.Slice(valStart, i - valStart).ToString();
+        }
+        else
+        {
+            var sb = new System.Text.StringBuilder(i - valStart);
+            int p = valStart;
+            while (p < i)
+            {
+                if (span[p] == '\\' && p + 1 < i)
+                {
+                    p++;
+                    if (char.IsAsciiHexDigit(span[p]))
+                    {
+                        int hexStart = p;
+                        while (p < i && p - hexStart < 6 && char.IsAsciiHexDigit(span[p])) p++;
+                        int code = int.Parse(span.Slice(hexStart, p - hexStart), System.Globalization.NumberStyles.HexNumber);
+                        if (code == 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) code = 0xFFFD;
+                        sb.Append(char.ConvertFromUtf32(code));
+                        if (p < i && char.IsWhiteSpace(span[p])) p++;
+                    }
+                    else
+                    {
+                        sb.Append(span[p++]);
+                    }
+                }
+                else
+                {
+                    sb.Append(span[p++]);
+                }
+            }
+            result = sb.ToString();
+        }
+
+        if (i < span.Length) i++; // skip closing quote
+        return result;
+    }
+
     // :has() takes relative selectors ("> a", "+ p", "img"); each is anchored at :scope so that
     // matching can require the chain to start at the element being tested.
-    private static Selector[] ParseRelativeList(string arg)
+    private static Selector[] ParseRelativeList(string arg, int nestingDepth)
     {
+        if (nestingDepth > MaxNestingDepth) return Array.Empty<Selector>();
         var parts = new List<Selector>();
         int start = 0, depth = 0;
         char quote = '\0';
@@ -432,7 +515,12 @@ public sealed class CssSelectorParser
             if (i < arg.Length)
             {
                 char c = arg[i];
-                if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
+                if (quote != '\0')
+                {
+                    if (c == '\\') i++;
+                    else if (c == quote) quote = '\0';
+                    continue;
+                }
                 if (c == '\\') { i++; continue; }
                 if (c is '"' or '\'') { quote = c; continue; }
                 if (c is '(' or '[') { depth++; continue; }
@@ -444,7 +532,7 @@ public sealed class CssSelectorParser
             start = i + 1;
             if (part.IsEmpty) continue;
             // "> a" becomes ":scope > a"; a bare "a" becomes ":scope a" (a descendant).
-            if (ParseChain((":scope " + part.ToString()).AsSpan()) is { } chain) parts.Add(chain);
+            if (ParseChain((":scope " + part.ToString()).AsSpan(), nestingDepth) is { } chain) parts.Add(chain);
         }
         return parts.ToArray();
     }
@@ -538,7 +626,7 @@ public sealed class CssSelectorParser
 
     // Parses the CSS An+B microsyntax used by :nth-child() etc.: "odd", "even", "<integer>",
     // or "<optional-sign><optional-a>n<optional-sign-and-b>" (e.g. "2n+1", "-n+3", "n").
-    // On failure, returns a=0/b=int.MinValue - a formula that can never match a real sibling index.
+    // On failure, returns false with a=0/b=int.MinValue - a formula that can never match a real sibling index.
     private static bool TryParseNth(string raw, out int a, out int b)
     {
         a = 0;
@@ -558,29 +646,45 @@ public sealed class CssSelectorParser
 
         if (nIndex < 0)
         {
-            if (!int.TryParse(s, out int literal)) return false;
+            if (!int.TryParse(s, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out int literal))
+                return false;
             a = 0;
             b = literal;
             return true;
         }
 
         var aPart = s.Slice(0, nIndex).Trim();
-        if (aPart.IsEmpty) a = 1;
-        else if (aPart.Length == 1 && aPart[0] == '+') a = 1;
+        if (aPart.IsEmpty || (aPart.Length == 1 && aPart[0] == '+')) a = 1;
         else if (aPart.Length == 1 && aPart[0] == '-') a = -1;
-        else if (!int.TryParse(aPart, out a)) return false;
+        else if (!int.TryParse(aPart, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out a))
+        {
+            a = 0;
+            return false;
+        }
 
         var bPart = s.Slice(nIndex + 1).Trim();
         if (bPart.IsEmpty) { b = 0; return true; }
 
-        // Allow "+ 1" / "- 1" (space between sign and digits).
-        Span<char> compact = stackalloc char[bPart.Length];
-        int len = 0;
-        foreach (var ch in bPart)
+        // Allow "+ 1" / "- 1" (optional whitespace between sign and digits) without stackalloc.
+        char sign = bPart[0];
+        if (sign is not ('+' or '-')) { a = 0; return false; }
+
+        var digits = bPart.Slice(1).TrimStart();
+        if (digits.IsEmpty) { a = 0; return false; }
+        if (!long.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long mag))
         {
-            if (!char.IsWhiteSpace(ch)) compact[len++] = ch;
+            a = 0;
+            return false;
         }
 
-        return int.TryParse(compact.Slice(0, len), System.Globalization.NumberStyles.AllowLeadingSign, null, out b);
+        long signed = sign == '-' ? -mag : mag;
+        if (signed < int.MinValue || signed > int.MaxValue)
+        {
+            a = 0;
+            return false;
+        }
+
+        b = (int)signed;
+        return true;
     }
 }

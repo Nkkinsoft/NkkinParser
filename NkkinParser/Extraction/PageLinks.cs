@@ -13,13 +13,8 @@ public sealed record PageLink(Element Element, string Href, Uri? Url, string Tex
     public bool IsNoFollow => HasRelToken("nofollow") || HasRelToken("ugc") || HasRelToken("sponsored");
 
     /// <summary>True when <c>rel</c> contains <paramref name="token"/> (ASCII case-insensitive).</summary>
-    public bool HasRelToken(string token)
-    {
-        if (Rel is null) return false;
-        foreach (var part in Rel.Split([' ', '\t', '\n', '\r', '\f'], StringSplitOptions.RemoveEmptyEntries))
-            if (part.Equals(token, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
-    }
+    public bool HasRelToken(string token) =>
+        Rel is not null && !string.IsNullOrEmpty(token) && HtmlUtils.ClassListContains(Rel, token, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// True when the link leads to another host than <paramref name="pageUrl"/> (for example the

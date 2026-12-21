@@ -1,8 +1,6 @@
 using System.Buffers;
 using System.Collections.Frozen;
 using System.Runtime.CompilerServices;
-using System.Runtime.Intrinsics;
-using System.Runtime.Intrinsics.X86;
 
 namespace NkkinParser;
 
@@ -194,19 +192,5 @@ public static class HtmlEntityDecoder
     /// Uses SIMD to quickly scan for '&amp;' characters.
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static unsafe bool ContainsEntity(ReadOnlySpan<char> input)
-    {
-        if (Vector128.IsHardwareAccelerated && input.Length >= 16)
-        {
-            var amp = Vector128.Create((ushort)'&');
-            int i = 0;
-            for (; i + Vector128<ushort>.Count <= input.Length; i += Vector128<ushort>.Count)
-            {
-                var chunk = Vector128.Load((ushort*)Unsafe.AsPointer(in input[i]));
-                var mask = Vector128.Equals(chunk, amp).ExtractMostSignificantBits();
-                if (mask != 0) return true;
-            }
-        }
-        return input.IndexOf('&') >= 0;
-    }
+    public static bool ContainsEntity(ReadOnlySpan<char> input) => input.IndexOf('&') >= 0;
 }

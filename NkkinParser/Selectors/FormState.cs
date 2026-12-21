@@ -118,7 +118,10 @@ internal static class FormState
         }
         else
         {
-            form = element.Closest("form");
+            for (var p = element.Parent as Element; p != null; p = p.Parent as Element)
+            {
+                if (p.Namespace == ElementNamespace.Html && p.TagName == "form") { form = p; break; }
+            }
         }
         if (form is null) return false;
 
@@ -158,12 +161,12 @@ internal static class FormState
         if (!numeric && !dateLike) return Range.None;
 
         var attributes = element.ReadAttributes;
+        if (IsDisabled(element) || attributes.Contains("readonly")) return Range.None; // not validated
         attributes.TryGetSpan("min", out var min);
         attributes.TryGetSpan("max", out var max);
         min = min.Trim();
         max = max.Trim();
         if (min.IsEmpty && max.IsEmpty) return type == "range" ? Range.In : Range.None; // range defaults to 0..100
-        if (IsDisabled(element) || attributes.Contains("readonly")) return Range.None; // not validated
 
         if (!attributes.TryGetSpan("value", out var value) || value.Trim().IsEmpty) return Range.In;
         value = value.Trim();
@@ -185,16 +188,42 @@ internal static class FormState
         return Range.In;
     }
 
-    // The input's type, lower-cased, with the missing/unknown default of "text".
+    // The input's type, lower-cased, with the missing/unknown default of "text" (zero allocations).
     private static string InputType(Element input)
     {
-        if (!input.ReadAttributes.TryGetSpan("type", out var type) || type.IsEmpty) return "text";
-        var normalized = type.Trim().ToString().ToLowerInvariant();
-        return normalized is "button" or "checkbox" or "color" or "date" or "datetime-local" or "email" or "file"
-            or "hidden" or "image" or "month" or "number" or "password" or "radio" or "range" or "reset" or "search"
-            or "submit" or "tel" or "text" or "time" or "url" or "week"
-            ? normalized
-            : "text";
+        if (!input.ReadAttributes.TryGetSpan("type", out var raw) || raw.IsEmpty) return "text";
+        var t = raw.Trim();
+        return t.Length switch
+        {
+            3 => t.Equals("tel", StringComparison.OrdinalIgnoreCase) ? "tel"
+               : t.Equals("url", StringComparison.OrdinalIgnoreCase) ? "url"
+               : "text",
+            4 => t.Equals("text", StringComparison.OrdinalIgnoreCase) ? "text"
+               : t.Equals("date", StringComparison.OrdinalIgnoreCase) ? "date"
+               : t.Equals("file", StringComparison.OrdinalIgnoreCase) ? "file"
+               : t.Equals("time", StringComparison.OrdinalIgnoreCase) ? "time"
+               : t.Equals("week", StringComparison.OrdinalIgnoreCase) ? "week"
+               : "text",
+            5 => t.Equals("radio", StringComparison.OrdinalIgnoreCase) ? "radio"
+               : t.Equals("email", StringComparison.OrdinalIgnoreCase) ? "email"
+               : t.Equals("color", StringComparison.OrdinalIgnoreCase) ? "color"
+               : t.Equals("image", StringComparison.OrdinalIgnoreCase) ? "image"
+               : t.Equals("month", StringComparison.OrdinalIgnoreCase) ? "month"
+               : t.Equals("range", StringComparison.OrdinalIgnoreCase) ? "range"
+               : t.Equals("reset", StringComparison.OrdinalIgnoreCase) ? "reset"
+               : "text",
+            6 => t.Equals("submit", StringComparison.OrdinalIgnoreCase) ? "submit"
+               : t.Equals("button", StringComparison.OrdinalIgnoreCase) ? "button"
+               : t.Equals("hidden", StringComparison.OrdinalIgnoreCase) ? "hidden"
+               : t.Equals("number", StringComparison.OrdinalIgnoreCase) ? "number"
+               : t.Equals("search", StringComparison.OrdinalIgnoreCase) ? "search"
+               : "text",
+            8 => t.Equals("checkbox", StringComparison.OrdinalIgnoreCase) ? "checkbox"
+               : t.Equals("password", StringComparison.OrdinalIgnoreCase) ? "password"
+               : "text",
+            14 => t.Equals("datetime-local", StringComparison.OrdinalIgnoreCase) ? "datetime-local" : "text",
+            _ => "text",
+        };
     }
 
     private static Element? FirstLegend(Element fieldset)

@@ -177,15 +177,18 @@ public sealed class HtmlTable
     private static List<List<string?>> BuildGrid(List<Element> rows)
     {
         var grid = new List<List<string?>>(rows.Count);
-        // Slots still covered by a rowspan from an earlier row: (row, column) -> text.
-        var pending = new List<(int Row, int Column, string Text)>();
+        // Active rowspans per column: UntilRow is exclusive (applies while r < UntilRow).
+        // O(C) memory and O(R * C) time even for rowspan="0" over large tables.
+        var active = new List<(int UntilRow, string Text)>();
 
         for (int r = 0; r < rows.Count; r++)
         {
             var line = new List<string?>();
             grid.Add(line);
-            foreach (var (row, column, text) in pending)
-                if (row == r) Set(line, column, text);
+            for (int c = 0; c < active.Count; c++)
+            {
+                if (active[c].UntilRow > r) Set(line, c, active[c].Text);
+            }
 
             int col = 0;
             for (var child = rows[r].FirstChild; child is not null; child = child.NextSibling)
@@ -200,15 +203,21 @@ public sealed class HtmlTable
                 if (cell.GetAttribute("rowspan")?.Trim() == "0") rowspan = rows.Count - r; // to the end of the group
                 colspan = Math.Min(colspan, MaxColumns - col);
 
+                int untilRow = Math.Min(rows.Count, r + rowspan);
+                if (rowspan > 1 && col + colspan > active.Count)
+                {
+                    while (active.Count < col + colspan) active.Add((0, string.Empty));
+                }
+
                 for (int c = 0; c < colspan; c++)
                 {
-                    Set(line, col + c, text);
-                    for (int extra = 1; extra < rowspan && r + extra < rows.Count; extra++)
-                        pending.Add((r + extra, col + c, text));
+                    int targetCol = col + c;
+                    Set(line, targetCol, text);
+                    if (rowspan > 1 && active[targetCol].UntilRow <= r)
+                        active[targetCol] = (untilRow, text);
                 }
                 col += colspan;
             }
-            pending.RemoveAll(p => p.Row <= r);
         }
         return grid;
     }

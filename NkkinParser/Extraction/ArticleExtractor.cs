@@ -39,11 +39,13 @@ internal sealed partial class ArticleExtractor
 
     private readonly Document _document;
     private readonly ArticleOptions _options;
+    private readonly Uri? _baseUri;
 
     private ArticleExtractor(Document document, ArticleOptions options)
     {
         _document = document;
         _options = options;
+        _baseUri = document.GetEffectiveBaseUri();
     }
 
     public static Article? Extract(Document document, ArticleOptions? options)
@@ -325,11 +327,29 @@ internal sealed partial class ArticleExtractor
         var attributes = e.ReadAttributes;
         if (attributes.Contains("hidden")) return true;
         if (attributes.TryGetSpan("aria-hidden", out var ariaHidden) && ariaHidden.Equals("true", StringComparison.OrdinalIgnoreCase)) return true;
-        if (attributes.TryGetSpan("style", out var style))
+        if (attributes.TryGetSpan("style", out var style) && HasHiddenStyle(style))
+            return true;
+        return false;
+    }
+
+    private static bool HasHiddenStyle(ReadOnlySpan<char> style)
+    {
+        int i = 0;
+        while (i < style.Length)
         {
-            var compact = style.ToString().Replace(" ", "", StringComparison.Ordinal);
-            if (compact.Contains("display:none", StringComparison.OrdinalIgnoreCase) || compact.Contains("visibility:hidden", StringComparison.OrdinalIgnoreCase))
-                return true;
+            int semi = style.Slice(i).IndexOf(';');
+            var decl = semi < 0 ? style.Slice(i) : style.Slice(i, semi);
+            int colon = decl.IndexOf(':');
+            if (colon > 0)
+            {
+                var prop = decl.Slice(0, colon).Trim();
+                var val = decl.Slice(colon + 1).Trim();
+                if ((prop.Equals("display", StringComparison.OrdinalIgnoreCase) && val.Equals("none", StringComparison.OrdinalIgnoreCase)) ||
+                    (prop.Equals("visibility", StringComparison.OrdinalIgnoreCase) && val.Equals("hidden", StringComparison.OrdinalIgnoreCase)))
+                    return true;
+            }
+            if (semi < 0) break;
+            i += semi + 1;
         }
         return false;
     }
@@ -466,7 +486,7 @@ internal sealed partial class ArticleExtractor
             {
                 var value = e.GetAttribute(name);
                 if (value is null || value.StartsWith('#') || value.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)) continue;
-                if (_document.ResolveUrl(value) is { } absolute) e.SetAttribute(name, absolute.AbsoluteUri);
+                if (Document.ResolveUrlWithBase(value, _baseUri) is { } absolute) e.SetAttribute(name, absolute.AbsoluteUri);
             }
             if (e.GetAttribute("srcset") is { Length: > 0 } srcset) e.SetAttribute("srcset", ResolveSrcset(srcset));
         }
@@ -474,13 +494,12 @@ internal sealed partial class ArticleExtractor
 
     private string ResolveSrcset(string srcset)
     {
-        var parts = srcset.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 0; i < parts.Length; i++)
+        var parsed = SrcsetParser.Parse(srcset);
+        var parts = new List<string>(parsed.Count);
+        foreach (var (url, descriptor) in parsed)
         {
-            int space = parts[i].IndexOfAny([' ', '\t', '\n']);
-            string url = space < 0 ? parts[i] : parts[i][..space];
-            if (_document.ResolveUrl(url) is { } absolute)
-                parts[i] = absolute.AbsoluteUri + (space < 0 ? "" : parts[i][space..]);
+            string resolvedUrl = Document.ResolveUrlWithBase(url, _baseUri)?.AbsoluteUri ?? url;
+            parts.Add(descriptor.Length == 0 ? resolvedUrl : resolvedUrl + " " + descriptor);
         }
         return string.Join(", ", parts);
     }
@@ -618,15 +637,13 @@ internal sealed partial class ArticleExtractor
         var attributes = e.ReadAttributes;
         if (attributes.TryGetSpan("class", out var cls) && !cls.IsEmpty)
         {
-            string value = cls.ToString();
-            if (Negative().IsMatch(value)) weight -= 25;
-            if (Positive().IsMatch(value)) weight += 25;
+            if (Negative().IsMatch(cls)) weight -= 25;
+            if (Positive().IsMatch(cls)) weight += 25;
         }
         if (attributes.TryGetSpan("id", out var id) && !id.IsEmpty)
         {
-            string value = id.ToString();
-            if (Negative().IsMatch(value)) weight -= 25;
-            if (Positive().IsMatch(value)) weight += 25;
+            if (Negative().IsMatch(id)) weight -= 25;
+            if (Positive().IsMatch(id)) weight += 25;
         }
         return weight;
     }

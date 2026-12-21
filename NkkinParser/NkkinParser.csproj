@@ -18,8 +18,8 @@
     <!-- Package metadata -->
     <PackageId>NkkinParser</PackageId>
     <Title>NkkinParser</Title>
-    <Version>4.1.0</Version>
-    <PackageReleaseNotes>4.1.0: reader view (ExtractArticle), form reading with ready-to-submit values (ExtractForms), Scrapy-style ::text / ::attr() value queries on the DOM and the token stream, eight more pseudo-classes (:lang(), :dir(), :default, :in-range, :out-of-range, :open, :heading, :defined), pretty and minified serializer output and TextWriter/async writing, 1.5–4× faster selector lists and :has(), and escaping fixes for SVG script/style and noscript text. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
+    <Version>4.2.0</Version>
+    <PackageReleaseNotes>4.2.0: security and conformance hardening across parser, selectors, XPath, sanitizer, loader, extraction, Markdown, and streaming; faster indexed selector sorting and zero-alloc class indexing, O(N+M) XPath NodeSet comparisons, shared CLOCK cache, CompiledSelector query overloads, HtmlSanitizer AllowDataAttributes/AllowAriaAttributes, HtmlLoadOptions Timeout/AllowAutoRedirect, and ReadOnlySpan&lt;byte&gt; HtmlStreamQuery overloads. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <Authors>Nkkinsoft</Authors>
     <Owners>Nkkinsoft</Owners>
     <Copyright>Copyright (c) 2026 Nkkinsoft</Copyright>
@@ -42,10 +42,10 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true' or '$(TF_BUILD)' == 'true'">true</ContinuousIntegrationBuild>
     <Deterministic>true</Deterministic>
     <EnablePackageValidation>true</EnablePackageValidation>
-    <!-- Compare the public API with the last published package, 4.0.0: a minor release must only add to it. -->
-    <PackageValidationBaselineVersion>4.0.0</PackageValidationBaselineVersion>
+    <!-- Compare the public API with the last published package, 4.1.0: a minor release must only add to it. -->
+    <PackageValidationBaselineVersion>4.1.0</PackageValidationBaselineVersion>
 
-    <!-- XML docs for the public API (CS1591 is no longer suppressed). -->
+    <!-- XML docs for the public API. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>

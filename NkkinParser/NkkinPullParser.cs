@@ -1,4 +1,4 @@
-﻿namespace NkkinParser;
+namespace NkkinParser;
 
 /// <summary>
 /// A pull-style reader over HTML that yields tokens without building a DOM. It does not run tree
@@ -11,6 +11,8 @@ public ref struct NkkinPullParser
     private AttributeCollection? _attributes;
     private StringInterner? _interner;
     private bool _attributesRead;
+    private bool _lastWasRcdata;
+    private bool _isRcdataText;
 
     /// <summary>The type of the current node: <see cref="NodeType.Element"/>, <see cref="NodeType.EndElement"/>, <see cref="NodeType.Text"/>, <see cref="NodeType.Comment"/> or <see cref="NodeType.Doctype"/>.</summary>
     public NodeType CurrentType { get; private set; }
@@ -38,6 +40,8 @@ public ref struct NkkinPullParser
         _attributes = null;
         _interner = null;
         _attributesRead = false;
+        _lastWasRcdata = false;
+        _isRcdataText = false;
         CurrentType = NodeType.None;
         CurrentName = default;
         CurrentValue = default;
@@ -51,11 +55,13 @@ public ref struct NkkinPullParser
         _token = _tokenizer.NextToken();
         _attributesRead = false;
         IsRawText = false;
+        _isRcdataText = false;
         IsSelfClosing = false;
         CurrentName = default;
 
         if (_token.Kind == HtmlTokenKind.Eof)
         {
+            _lastWasRcdata = false;
             CurrentType = NodeType.None;
             CurrentValue = default;
             return false;
@@ -65,29 +71,38 @@ public ref struct NkkinPullParser
         switch (_token.Kind)
         {
             case HtmlTokenKind.Text:
+                _lastWasRcdata = false;
                 CurrentType = NodeType.Text;
                 break;
             case HtmlTokenKind.RawText:
                 CurrentType = NodeType.Text;
                 IsRawText = true;
+                _isRcdataText = _lastWasRcdata;
+                _lastWasRcdata = false;
                 break;
             case HtmlTokenKind.TagStart:
                 CurrentType = NodeType.Element;
                 CurrentName = HtmlUtils.ExtractTagName(_token.Value);
                 IsSelfClosing = HtmlUtils.IsSelfClosingStartTag(_token.Value);
+                _lastWasRcdata = CurrentName.Equals("title", StringComparison.OrdinalIgnoreCase) ||
+                                 CurrentName.Equals("textarea", StringComparison.OrdinalIgnoreCase);
                 break;
             case HtmlTokenKind.TagEnd:
+                _lastWasRcdata = false;
                 CurrentType = NodeType.EndElement;
                 CurrentName = HtmlUtils.ExtractTagName(_token.Value);
                 break;
             case HtmlTokenKind.Comment:
+                _lastWasRcdata = false;
                 CurrentType = NodeType.Comment;
                 break;
             case HtmlTokenKind.Doctype:
+                _lastWasRcdata = false;
                 CurrentType = NodeType.Doctype;
                 CurrentName = ExtractDoctypeName(_token.Value);
                 break;
             default:
+                _lastWasRcdata = false;
                 CurrentType = NodeType.None;
                 break;
         }
@@ -96,12 +111,12 @@ public ref struct NkkinPullParser
 
     /// <summary>
     /// The text of the current text node with character references decoded (raw-text content such as
-    /// script source is returned unchanged). Empty for other node types.
+    /// script/style source is returned unchanged; RCDATA elements <c>title</c> and <c>textarea</c> are decoded). Empty for other node types.
     /// </summary>
     public readonly string GetDecodedText()
     {
         if (CurrentType != NodeType.Text) return string.Empty;
-        if (IsRawText || CurrentValue.IndexOf('&') < 0) return CurrentValue.ToString();
+        if ((IsRawText && !_isRcdataText) || CurrentValue.IndexOf('&') < 0) return CurrentValue.ToString();
         return HtmlEntityDecoder.Decode(CurrentValue);
     }
 

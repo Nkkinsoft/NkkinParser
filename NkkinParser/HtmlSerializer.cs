@@ -180,7 +180,7 @@ public static class HtmlSerializer
                     if (isOuter)
                     {
                         WriteStartTag(ref builder, el);
-                        if (!HtmlUtils.IsVoidElement(el.TagName))
+                        if (el.Namespace != ElementNamespace.Html || !HtmlUtils.IsVoidElement(el.TagName))
                             _stack.Push(new Item(el, true, true, depth, !verbatim && AllowsBreaks(el) && IsBlockish(LastWritten(el)), verbatim));
                     }
                     PushChildren(el, depth, verbatim);
@@ -314,7 +314,7 @@ public static class HtmlSerializer
             // starts with one needs an extra newline to survive a serialize -> reparse round trip.
             if (el.Namespace == ElementNamespace.Html &&
                 el.TagName is "pre" or "textarea" or "listing" &&
-                FirstWritten(el) is Text { Data: ['\n', ..] })
+                FirstWritten(el) is Text { Data: ['\n' or '\r', ..] })
             {
                 builder.Append('\n');
             }

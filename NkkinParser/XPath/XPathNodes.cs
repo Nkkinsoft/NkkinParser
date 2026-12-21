@@ -60,7 +60,8 @@ internal sealed class XNodeTest(XTestKind kind, string localName = "", string pr
             case XTestKind.Comment:
                 return node.NodeType == NodeType.Comment;
             case XTestKind.ProcessingInstruction:
-                return false;
+                return node is ProcessingInstruction pi &&
+                       (LocalName.Length == 0 || string.Equals(pi.Target, LocalName, StringComparison.Ordinal));
         }
         if (attributeAxis || node is not Element element || !KnownElementPrefix) return false;
         if (Namespace is { } ns && element.Namespace != ns) return false;
@@ -83,7 +84,7 @@ internal sealed class XNodeTest(XTestKind kind, string localName = "", string pr
         XTestKind.Node => "node()",
         XTestKind.Text => "text()",
         XTestKind.Comment => "comment()",
-        _ => "processing-instruction()",
+        _ => LocalName.Length > 0 ? $"processing-instruction('{LocalName}')" : "processing-instruction()",
     };
 }
 
@@ -173,7 +174,7 @@ internal static class XPathNodes
             case XAxis.Attribute:
                 if (node is Element element)
                 {
-                    var attributes = element.Attributes;
+                    var attributes = element.ReadAttributes;
                     for (int i = 0; i < attributes.Count; i++)
                         if (test.MatchesAttribute(attributes.GetNameAt(i))) output.Add(new XNode(element, i));
                 }
@@ -240,11 +241,12 @@ internal static class XPathNodes
 
     public static string StringValue(XNode node)
     {
-        if (node.IsAttribute) return ((Element)node.Node).Attributes.GetAt(node.Attr).Value;
+        if (node.IsAttribute) return ((Element)node.Node).ReadAttributes.GetAt(node.Attr).Value;
         return node.Node switch
         {
             Text text => text.Data,
             Comment comment => comment.Data,
+            ProcessingInstruction pi => pi.Data,
             Element element => element.TextContent,
             Document document => DescendantText(document),
             _ => string.Empty,
@@ -277,16 +279,26 @@ internal static class XPathNodes
     {
         if (node.IsAttribute)
         {
-            string name = ((Element)node.Node).Attributes.GetNameAt(node.Attr);
+            string name = ((Element)node.Node).ReadAttributes.GetNameAt(node.Attr);
             int colon = name.IndexOf(':');
             return colon >= 0 ? name[(colon + 1)..] : name;
         }
-        return node.Node is Element element ? element.TagName : string.Empty;
+        return node.Node switch
+        {
+            Element element => element.TagName,
+            ProcessingInstruction pi => pi.Target,
+            _ => string.Empty,
+        };
     }
 
     public static string QualifiedName(XNode node) =>
-        node.IsAttribute ? ((Element)node.Node).Attributes.GetNameAt(node.Attr)
-        : node.Node is Element element ? element.TagName : string.Empty;
+        node.IsAttribute ? ((Element)node.Node).ReadAttributes.GetNameAt(node.Attr)
+        : node.Node switch
+        {
+            Element element => element.TagName,
+            ProcessingInstruction pi => pi.Target,
+            _ => string.Empty,
+        };
 
     public static string NamespaceUri(XNode node)
     {
@@ -335,7 +347,8 @@ internal static class XPathNodes
                 if (wanted.Contains(key)) nodes.Add(key);
                 if (attributes && node is Element element)
                 {
-                    for (int i = 0; i < element.Attributes.Count; i++)
+                    var attrs = element.ReadAttributes;
+                    for (int i = 0; i < attrs.Count; i++)
                     {
                         var attribute = new XNode(element, i);
                         if (wanted.Contains(attribute)) nodes.Add(attribute);

@@ -116,9 +116,42 @@ public static class HtmlStreamQuery
         var values = ImmutableArray.CreateBuilder<string>();
         StreamQueryEngine.Run(html, selector, StreamQueryEngine.Mode.Attribute, null, (element) =>
         {
-            if (element.Attributes.TryGetValue(attributeName, out var value)) values.Add(value);
+            if (element.ReadAttributes.TryGetValue(attributeName, out var value)) values.Add(value);
+            return true;
         });
         return values.DrainToImmutable();
+    }
+
+    /// <summary>Decodes <paramref name="html"/> using <see cref="EncodingDetector"/> and runs <see cref="QuerySelectorAll(ReadOnlySpan{char}, string)"/>.</summary>
+    public static ImmutableArray<Element> QuerySelectorAll(ReadOnlySpan<byte> html, string selector) =>
+        QuerySelectorAll(DecodeBytes(html).AsSpan(), selector);
+
+    /// <summary>Decodes <paramref name="html"/> using <see cref="EncodingDetector"/> and runs <see cref="QuerySelector(ReadOnlySpan{char}, string)"/>.</summary>
+    public static Element? QuerySelector(ReadOnlySpan<byte> html, string selector) =>
+        QuerySelector(DecodeBytes(html).AsSpan(), selector);
+
+    /// <summary>Decodes <paramref name="html"/> using <see cref="EncodingDetector"/> and runs <see cref="Count(ReadOnlySpan{char}, string)"/>.</summary>
+    public static int Count(ReadOnlySpan<byte> html, string selector) =>
+        Count(DecodeBytes(html).AsSpan(), selector);
+
+    /// <summary>Decodes <paramref name="html"/> using <see cref="EncodingDetector"/> and runs <see cref="SelectAttributeValues(ReadOnlySpan{char}, string, string)"/>.</summary>
+    public static ImmutableArray<string> SelectAttributeValues(ReadOnlySpan<byte> html, string selector, string attributeName) =>
+        SelectAttributeValues(DecodeBytes(html).AsSpan(), selector, attributeName);
+
+    /// <summary>Decodes <paramref name="html"/> using <see cref="EncodingDetector"/> and runs <see cref="QueryValues(ReadOnlySpan{char}, string)"/>.</summary>
+    public static ImmutableArray<string> QueryValues(ReadOnlySpan<byte> html, string selector) =>
+        QueryValues(DecodeBytes(html).AsSpan(), selector);
+
+    /// <summary>Decodes <paramref name="html"/> using <see cref="EncodingDetector"/> and runs <see cref="QueryValue(ReadOnlySpan{char}, string)"/>.</summary>
+    public static string? QueryValue(ReadOnlySpan<byte> html, string selector) =>
+        QueryValue(DecodeBytes(html).AsSpan(), selector);
+
+    private static string DecodeBytes(ReadOnlySpan<byte> html)
+    {
+        var encoding = EncodingDetector.Detect(html);
+        var preamble = encoding.Preamble;
+        if (!preamble.IsEmpty && html.StartsWith(preamble)) html = html.Slice(preamble.Length);
+        return encoding.GetString(html);
     }
 
     /// <summary>
@@ -137,8 +170,7 @@ public static class HtmlStreamQuery
             if (branch.Selector is null) throw new ArgumentException("Each branch needs an element selector before its pseudo-element.", nameof(selector));
 
         var values = ImmutableArray.CreateBuilder<string>();
-        bool shared = branches.Length > 1 && branches.All(b => b.Read == branches[0].Read && b.Attribute == branches[0].Attribute);
-        if (shared || branches.Length == 1)
+        if (CanShareSelector(branches) || branches.Length == 1)
         {
             ReadBranch(html, string.Join(", ", branches.Select(b => b.Selector)), branches[0], values);
         }
@@ -149,16 +181,77 @@ public static class HtmlStreamQuery
         return values.DrainToImmutable();
     }
 
-    /// <summary>The first value <see cref="QueryValues"/> would return, or null.</summary>
+    /// <summary>The first value <see cref="QueryValues(ReadOnlySpan{char}, string)"/> would return, or null (stops reading at the first match that yields a value).</summary>
     public static string? QueryValue(ReadOnlySpan<char> html, string selector)
     {
         ArgumentNullException.ThrowIfNull(selector);
         var branches = QueryValueExtensions.Parse(selector);
-        // A whole-text query needs only the first match, and reading stops once it ends.
-        if (branches is [{ Selector: { } only, Read: QueryValueExtensions.Read.TextContent }])
-            return QuerySelector(html, only)?.TextContent;
-        var all = QueryValues(html, selector);
-        return all.Length > 0 ? all[0] : null;
+        foreach (var branch in branches)
+            if (branch.Selector is null) throw new ArgumentException("Each branch needs an element selector before its pseudo-element.", nameof(selector));
+
+        if (CanShareSelector(branches) || branches.Length == 1)
+            return ReadFirstBranch(html, string.Join(", ", branches.Select(b => b.Selector)), branches[0]);
+
+        foreach (var branch in branches)
+        {
+            if (ReadFirstBranch(html, branch.Selector!, branch) is { } found) return found;
+        }
+        return null;
+    }
+
+    private static bool CanShareSelector(QueryValueExtensions.Branch[] branches)
+    {
+        if (branches.Length <= 1) return false;
+        var first = branches[0];
+        for (int i = 1; i < branches.Length; i++)
+        {
+            if (branches[i].Read != first.Read ||
+                !string.Equals(branches[i].Attribute, first.Attribute, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
+    }
+
+    private static string? ReadFirstBranch(ReadOnlySpan<char> html, string selector, QueryValueExtensions.Branch branch)
+    {
+        if (branch.Read == QueryValueExtensions.Read.TextContent)
+            return QuerySelector(html, selector)?.TextContent;
+
+        if (branch.Read == QueryValueExtensions.Read.Attribute)
+        {
+            string name = branch.Attribute!;
+            string? found = null;
+            StreamQueryEngine.Run(html, selector, StreamQueryEngine.Mode.Attribute, null, element =>
+            {
+                if (element.ReadAttributes.TryGetValue(name, out var value))
+                {
+                    found = value;
+                    return false;
+                }
+                return true;
+            });
+            return found;
+        }
+
+        // OwnText: stop as soon as we see a match with a direct text child; keep earliest match index if nested.
+        string? firstOwnText = null;
+        int bestIndex = int.MaxValue;
+        StreamQueryEngine.Run(html, selector, StreamQueryEngine.Mode.Capture, match =>
+        {
+            if (match.Index >= bestIndex) return true;
+            var el = match.ToElement();
+            for (var child = el.FirstChild; child is not null; child = child.NextSibling)
+            {
+                if (child is Text text)
+                {
+                    firstOwnText = text.Data;
+                    bestIndex = match.Index;
+                    return match.Index != 0;
+                }
+            }
+            return true;
+        });
+        return firstOwnText;
     }
 
     private static void ReadBranch(ReadOnlySpan<char> html, string selector, QueryValueExtensions.Branch branch, ImmutableArray<string>.Builder values)
@@ -169,7 +262,8 @@ public static class HtmlStreamQuery
             string name = branch.Attribute!;
             StreamQueryEngine.Run(html, selector, StreamQueryEngine.Mode.Attribute, null, element =>
             {
-                if (element.GetAttribute(name) is { } value) values.Add(value);
+                if (element.ReadAttributes.TryGetValue(name, out var value)) values.Add(value);
+                return true;
             });
             return;
         }
@@ -212,7 +306,7 @@ internal sealed class StreamQueryEngine
     private readonly CompiledSelector _selector;
     private readonly bool _keepSiblings;
     private readonly bool _capture;
-    private readonly Action<Element>? _onStart;
+    private readonly Func<Element, bool>? _onStart;
     private readonly Document _document = new();
     private readonly List<Open> _stack = new();
     private readonly List<Closed> _closed = new();
@@ -228,8 +322,9 @@ internal sealed class StreamQueryEngine
     // open (otherwise deeply nested input costs O(depth) per tag).
     private int _openP, _openA, _openSelect, _openLi, _openDdDt;
     private int _matches;
+    private bool _stopped;
 
-    private StreamQueryEngine(CompiledSelector selector, bool capture, Action<Element>? onStart)
+    private StreamQueryEngine(CompiledSelector selector, bool capture, Func<Element, bool>? onStart)
     {
         _selector = selector;
         _capture = capture;
@@ -237,7 +332,7 @@ internal sealed class StreamQueryEngine
         _keepSiblings = Inspect(selector.Roots);
     }
 
-    public static int Run(ReadOnlySpan<char> source, string selector, Mode mode, StreamMatchHandler? handler, Action<Element>? onStart = null)
+    public static int Run(ReadOnlySpan<char> source, string selector, Mode mode, StreamMatchHandler? handler, Func<Element, bool>? onStart = null)
     {
         ArgumentNullException.ThrowIfNull(selector);
         var engine = new StreamQueryEngine(Cache.GetOrAdd(selector), mode is Mode.Capture or Mode.First, onStart);
@@ -284,6 +379,8 @@ internal sealed class StreamQueryEngine
                         engine.EnsureBody(start);
                     break;
             }
+
+            if (engine._stopped) return engine._matches;
 
             if (engine._closed.Count > 0)
             {
@@ -356,7 +453,8 @@ internal sealed class StreamQueryEngine
                             break;
                         case PseudoClassType.LastChild or PseudoClassType.LastOfType or PseudoClassType.NthLastChild
                             or PseudoClassType.NthLastOfType or PseudoClassType.OnlyChild or PseudoClassType.OnlyOfType
-                            or PseudoClassType.Empty or PseudoClassType.Has or PseudoClassType.Contains or PseudoClassType.PlaceholderShown:
+                            or PseudoClassType.Empty or PseudoClassType.Has or PseudoClassType.Contains or PseudoClassType.PlaceholderShown
+                            or PseudoClassType.Dir or PseudoClassType.Default:
                             throw new NotSupportedException(
                                 $"The selector uses a pseudo-class that depends on content after the element ({pseudo.Type}); streaming queries cannot evaluate it. Parse the document and use QuerySelectorAll instead.");
                     }
@@ -388,7 +486,7 @@ internal sealed class StreamQueryEngine
         if (_templates == 0 && _selector.Matches(element))
         {
             matchIndex = _matches++;
-            _onStart?.Invoke(element);
+            if (_onStart is not null && !_onStart(element)) _stopped = true;
         }
 
         var open = new Open(element, start, _capture ? matchIndex : -1);
@@ -408,11 +506,15 @@ internal sealed class StreamQueryEngine
         _html = Insert("html", ElementNamespace.Html, null, start, push: true);
     }
 
-    private void EnsureHead(int start)
+    private void EnsureHead(int start, AttributeCollection? attributes = null)
     {
         EnsureHtml(start);
-        if (_head is not null) return;
-        _head = Insert("head", ElementNamespace.Html, null, start, push: true);
+        if (_head is not null)
+        {
+            if (attributes is not null) MergeAttributes(_head, attributes);
+            return;
+        }
+        _head = Insert("head", ElementNamespace.Html, attributes, start, push: true);
     }
 
     internal void EnsureBody(int start)
@@ -431,7 +533,7 @@ internal sealed class StreamQueryEngine
         for (int i = 0; i < attributes.Count; i++)
         {
             string name = attributes.GetNameAt(i);
-            if (!target.Attributes.Contains(name)) target.Attributes.Add(name, attributes.GetValueSpanAt(i));
+            if (!target.ReadAttributes.Contains(name)) target.Attributes.Add(name, attributes.GetValueSpanAt(i));
         }
     }
 
@@ -462,7 +564,7 @@ internal sealed class StreamQueryEngine
                 else MergeAttributes(_html, attributes);
                 return;
             case "head":
-                if (_body is null && _head is null) EnsureHead(start);
+                if (_body is null && _head is null) EnsureHead(start, attributes);
                 return;
             case "body":
                 if (_body is not null) MergeAttributes(_body, attributes);
@@ -762,7 +864,9 @@ internal sealed class StreamQueryEngine
 
         // Nothing parsed (an implied element with no content): return a copy of the start tag.
         var copy = new Element { TagName = matched.TagName, Namespace = matched.Namespace };
-        foreach (var attribute in matched.Attributes) copy.Attributes.Add(attribute.Name, attribute.Value);
+        var matchedAttrs = matched.ReadAttributes;
+        for (int i = 0; i < matchedAttrs.Count; i++)
+            copy.Attributes.Add(matchedAttrs.GetNameAt(i), matchedAttrs.GetValueSpanAt(i));
         return copy;
     }
 

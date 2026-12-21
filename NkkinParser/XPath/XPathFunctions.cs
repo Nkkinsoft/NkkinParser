@@ -181,12 +181,14 @@ internal sealed class XFunctionCall : XExpr
     {
         var span = s.AsSpan().Trim(" \t\r\n");
         if (span.IsEmpty) return string.Empty;
+        bool changed = span.Length != s.Length;
         var sb = new StringBuilder(span.Length);
         bool space = false;
         foreach (char c in span)
         {
             if (c is ' ' or '\t' or '\r' or '\n')
             {
+                if (space || c != ' ') changed = true;
                 space = true;
                 continue;
             }
@@ -194,7 +196,7 @@ internal sealed class XFunctionCall : XExpr
             space = false;
             sb.Append(c);
         }
-        return sb.Length == s.Length ? s : sb.ToString();
+        return changed ? sb.ToString() : s;
     }
 
     private static string Translate(string s, string from, string to)

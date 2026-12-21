@@ -1,4 +1,4 @@
-﻿using System.Buffers;
+using System.Buffers;
 using System.Runtime.CompilerServices;
 
 namespace NkkinParser;
@@ -161,12 +161,26 @@ public ref struct HtmlTokenizer
 
         // Just return the raw tag block for now. The parser will use GetAttributes(HtmlToken)
         // which will also be SIMD-accelerated.
-        // Quotes only delimit a value that follows '='; elsewhere in a tag (e.g. inside an attribute
-        // name) they are ordinary characters.
+        // Quotes only delimit a value that follows '=' after an attribute name; elsewhere in a
+        // tag (e.g. a leading '=' or a quote inside an attribute name) they are ordinary characters.
+        bool canStartValue = false;
         while (!IsEof() && _source[_position] != '>')
         {
-            if (_source[_position] != '=')
+            char c = _source[_position];
+            if (HtmlUtils.IsHtmlSpace(c))
             {
+                Advance();
+                continue;
+            }
+            if (c == '/')
+            {
+                canStartValue = false;
+                Advance();
+                continue;
+            }
+            if (c != '=' || !canStartValue)
+            {
+                canStartValue = true;
                 Advance();
                 continue;
             }
@@ -186,6 +200,7 @@ public ref struct HtmlTokenizer
             {
                 while (!IsEof() && !HtmlUtils.IsHtmlSpace(_source[_position]) && _source[_position] != '>') Advance();
             }
+            canStartValue = false;
         }
         // A tag still open at end of input (no closing '>') is dropped, as browsers do: it must not
         // become an element that swallows the truncated remainder as attributes.
@@ -338,7 +353,12 @@ public ref struct HtmlTokenizer
             int nameStart = i;
             int nameLen = span.Slice(i).IndexOfAny(AttributeNameEnd);
             if (nameLen < 0) nameLen = span.Length - i;
-            if (nameLen == 0) nameLen = 1; // a leading '=' belongs to the name, per the HTML spec
+            if (nameLen == 0)
+            {
+                // A leading '=' belongs to the attribute name, and subsequent non-delimiter chars continue the name per WHATWG.
+                int restLen = span.Slice(i + 1).IndexOfAny(AttributeNameEnd);
+                nameLen = restLen < 0 ? span.Length - i : 1 + restLen;
+            }
             i += nameLen;
             ReadOnlySpan<char> name = span.Slice(nameStart, nameLen);
 
@@ -390,16 +410,18 @@ public ref struct HtmlTokenizer
     private HtmlToken ConsumeComment(int start)
     {
         // _position is currently at the first '-' of "<!--"
-        // A comment ends at "-->" or the "--!>" that browsers also accept.
+        // "<!-->" and "<!--->" are abrupt-closing empty comments; "--!>" only closes after the opening "<!--".
+        int contentStart = _position + 2;
         int scan = _position;
         while (true)
         {
             int dash = _source.Slice(scan).IndexOf("--".AsSpan(), StringComparison.Ordinal);
             if (dash < 0) { _position = _source.Length; break; }
-            int at = scan + dash + 2;
+            int dashStart = scan + dash;
+            int at = dashStart + 2;
             if (at < _source.Length && _source[at] == '>') { _position = at + 1; break; }
-            if (at + 1 < _source.Length && _source[at] == '!' && _source[at + 1] == '>') { _position = at + 2; break; }
-            scan += dash + 1;
+            if (dashStart >= contentStart && at + 1 < _source.Length && _source[at] == '!' && _source[at + 1] == '>') { _position = at + 2; break; }
+            scan = dashStart + 1;
         }
         return new HtmlToken(HtmlTokenKind.Comment, _source.Slice(start, _position - start));
     }

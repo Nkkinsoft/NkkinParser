@@ -306,7 +306,7 @@ public sealed partial class Element
 
         bool htmlContext = context.Namespace == ElementNamespace.Html && (context.TagName is "html" or "");
         var nodes = HtmlParser.ParseFragment(html ?? string.Empty, htmlContext ? "body" : context.TagName,
-            htmlContext ? ElementNamespace.Html : context.Namespace);
+            htmlContext ? ElementNamespace.Html : context.Namespace, OwnerDocument?.IsQuirksMode ?? false);
         InsertAdjacent(position, System.Runtime.InteropServices.CollectionsMarshal.AsSpan(nodes));
     }
 
@@ -325,11 +325,11 @@ public sealed partial class Element
 
     /// <summary>
     /// Inserts a text node holding <paramref name="text"/> at <paramref name="position"/>, as the DOM's
-    /// <c>insertAdjacentText()</c> does. Does nothing when the position is outside this element and it has no parent.
+    /// <c>insertAdjacentText()</c> does. Does nothing when the position is outside this element and it has no parent element.
     /// </summary>
     public void InsertAdjacentText(AdjacentPosition position, string text)
     {
-        if (position is AdjacentPosition.BeforeBegin or AdjacentPosition.AfterEnd && Parent is null) return;
+        if (position is AdjacentPosition.BeforeBegin or AdjacentPosition.AfterEnd && Parent is not Element) return;
         InsertAdjacent(position, [new Text { Data = text ?? string.Empty }]);
     }
 

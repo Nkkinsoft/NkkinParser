@@ -145,6 +145,7 @@ public sealed class PageMetadata
 
         var root = document.DocumentElement;
         if (root is null) return metadata;
+        var baseUri = document.GetEffectiveBaseUri();
         metadata.Language = NullIfEmpty(root.GetAttribute("lang")?.Trim());
 
         foreach (var element in root.Descendants())
@@ -156,7 +157,7 @@ public sealed class PageMetadata
                     ReadMeta(element, meta, openGraph, twitter, ref charset);
                     break;
                 case "link":
-                    ReadLink(document, element, icons, feeds, alternates, ref canonical);
+                    ReadLink(baseUri, element, icons, feeds, alternates, ref canonical);
                     break;
                 case "script" when IsJsonLd(element.GetAttribute("type")):
                     ReadJsonLd(element.TextContent, jsonLd);
@@ -171,7 +172,7 @@ public sealed class PageMetadata
         var title = document.Title;
         metadata.Title = title.Length > 0 ? title : Og("og:title") ?? Tw("twitter:title") ?? string.Empty;
         metadata.Description = Meta("description") ?? Og("og:description") ?? Tw("twitter:description");
-        metadata.CanonicalUrl = canonical ?? Resolve(document, Og("og:url"));
+        metadata.CanonicalUrl = canonical ?? Document.ResolveUrlWithBase(Og("og:url"), baseUri);
         metadata.Language ??= NullIfEmpty(Meta("content-language"));
         metadata.Charset = charset;
         metadata.Author = Meta("author") ?? Og("article:author");
@@ -179,7 +180,7 @@ public sealed class PageMetadata
             ? keywords.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             : [];
         metadata.Robots = Meta("robots");
-        metadata.Image = Resolve(document, Og("og:image") ?? Og("og:image:url") ?? Og("og:image:secure_url") ?? Tw("twitter:image") ?? Tw("twitter:image:src"));
+        metadata.Image = Document.ResolveUrlWithBase(Og("og:image") ?? Og("og:image:url") ?? Og("og:image:secure_url") ?? Tw("twitter:image") ?? Tw("twitter:image:src"), baseUri);
         metadata.SiteName = Og("og:site_name");
         metadata.Type = Og("og:type");
         metadata.Published = ParseDate(Og("article:published_time") ?? Og("og:published_time") ?? Meta("date") ?? Meta("pubdate"));
@@ -240,7 +241,13 @@ public sealed class PageMetadata
             if (httpEquiv == "content-type" && charset is null)
             {
                 int at = content.IndexOf("charset=", StringComparison.OrdinalIgnoreCase);
-                if (at >= 0) charset = NullIfEmpty(content[(at + 8)..].Trim().Trim('"', '\'', ';', ' '));
+                if (at >= 0)
+                {
+                    var rest = content.AsSpan(at + 8);
+                    int semi = rest.IndexOf(';');
+                    if (semi >= 0) rest = rest[..semi];
+                    charset = NullIfEmpty(rest.Trim().Trim("\"'").Trim().ToString());
+                }
             }
         }
     }
@@ -251,14 +258,14 @@ public sealed class PageMetadata
         || property.StartsWith("music:", StringComparison.Ordinal) || property.StartsWith("video:", StringComparison.Ordinal)
         || property.StartsWith("fb:", StringComparison.Ordinal);
 
-    private static void ReadLink(Document document, Element element, List<Uri> icons, List<Uri> feeds,
+    private static void ReadLink(Uri? baseUri, Element element, List<Uri> icons, List<Uri> feeds,
         Dictionary<string, Uri> alternates, ref Uri? canonical)
     {
         var rel = element.GetAttribute("rel");
         var href = element.GetAttribute("href");
         if (rel is null || href is null) return;
         var tokens = rel.ToLowerInvariant().Split([' ', '\t', '\n', '\r', '\f'], StringSplitOptions.RemoveEmptyEntries);
-        var url = document.ResolveUrl(href);
+        var url = Document.ResolveUrlWithBase(href, baseUri);
         if (url is null) return;
 
         if (tokens.Contains("canonical")) canonical ??= url;

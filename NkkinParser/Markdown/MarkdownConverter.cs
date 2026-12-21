@@ -26,6 +26,7 @@ internal static class MarkdownConverter
         public readonly List<ListState> Lists = new();
         public int LastListEnd = -1;          // writer length when the last list ended
         public string? BlockLinkTarget;       // a link wrapping a heading: the link goes on the heading
+        public Element? BlockLinkElement;
         public Element? BlockLinkHeading;
     }
 
@@ -169,7 +170,7 @@ internal static class MarkdownConverter
                     if (state.Alternate && !state.Ordered) marker = marker[0] == '-' ? "* " : "- ";
                     if (state.Ordered)
                     {
-                        if (element.GetAttribute("value") is { } value && int.TryParse(value.Trim(), out int v) && v >= 0) state.Next = v;
+                        if (element.GetAttribute("value") is { } value && int.TryParse(value.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int v) && v >= 0) state.Next = v;
                         marker = Math.Min(state.Next, 999_999_999) + (state.Alternate ? ") " : ". ");
                         state.Next++;
                         context.Lists[^1] = state;
@@ -194,9 +195,10 @@ internal static class MarkdownConverter
             case "a":
                 if (LinkTarget(element, context) is { } target)
                 {
-                    if (context.BlockLinkTarget is null && ContainsHeading(element))
+                    if (context.BlockLinkElement is null && ContainsHeading(element))
                     {
                         // A card link around a heading: link the heading and keep the rest as blocks.
+                        context.BlockLinkElement = element;
                         context.BlockLinkTarget = target;
                         context.BlockLinkHeading = null;
                         return;
@@ -250,14 +252,15 @@ internal static class MarkdownConverter
                 writer.CloseMark();
                 return;
             case "a":
+                if (ReferenceEquals(context.BlockLinkElement, element))
+                {
+                    context.BlockLinkElement = null;
+                    context.BlockLinkTarget = null;
+                    context.BlockLinkHeading = null;
+                    return;
+                }
                 if (LinkTarget(element, context) is not null)
                 {
-                    if (context.BlockLinkTarget is not null && ContainsHeading(element))
-                    {
-                        context.BlockLinkTarget = null;
-                        context.BlockLinkHeading = null;
-                        return;
-                    }
                     // An icon link (<a aria-label="GitHub"><svg>…) has no text: its label stands in.
                     if (!writer.TopMarkEmitted && Label(element) is { } label) writer.WriteText(label);
                     writer.EndSingleLine();
@@ -307,7 +310,7 @@ internal static class MarkdownConverter
     }
 
     private static int ListStart(Element list) =>
-        list.GetAttribute("start") is { } start && int.TryParse(start.Trim(), out int n) && n >= 0 ? n : 1;
+        list.GetAttribute("start") is { } start && int.TryParse(start.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int n) && n >= 0 ? n : 1;
 
     private static string CodeLanguage(Element pre)
     {
@@ -442,7 +445,7 @@ internal static class MarkdownConverter
                 if (cell is not { Namespace: ElementNamespace.Html, TagName: "td" or "th" }) continue;
                 if (grid.Count == 0) alignments.Add(Alignment(cell));
                 cells.Add(ConvertCell(cell, context));
-                int span = cell.GetAttribute("colspan") is { } cs && int.TryParse(cs.Trim(), out int n) ? Math.Clamp(n, 1, 1000) : 1;
+                int span = cell.GetAttribute("colspan") is { } cs && int.TryParse(cs.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int n) ? Math.Clamp(n, 1, 1000) : 1;
                 for (int i = 1; i < span; i++)
                 {
                     cells.Add(string.Empty);

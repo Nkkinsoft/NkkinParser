@@ -88,7 +88,7 @@ var fromStream = HtmlParser.Parse(File.OpenRead("page.html"));
 var page = await HtmlLoader.LoadAsync("https://example.com/");
 var custom = await HtmlLoader.LoadAsync(
     new Uri("https://example.com/"),
-    new HtmlLoadOptions { MaxResponseBytes = 4 * 1024 * 1024, Headers = { ["User-Agent"] = "my-bot/1.0" } });
+    new HtmlLoadOptions { MaxResponseBytes = 4 * 1024 * 1024, Timeout = TimeSpan.FromSeconds(15), AllowAutoRedirect = true, Headers = { ["User-Agent"] = "my-bot/1.0" } });
 ```
 
 ### Queries and serialization
@@ -272,9 +272,10 @@ HtmlStreamQuery.ForEach(html, "article h2 > a", m =>
     Console.WriteLine($"{m.GetAttribute("href")}: {m.OuterHtml.Length} chars");
     return true;                                                             // false stops reading
 });
+// All HtmlStreamQuery methods also accept ReadOnlySpan<byte> directly (with encoding auto-detection).
 ```
 
-The tree is followed with the usual HTML rules (implied `html`/`head`/`body`/`tbody`/`tr`, auto-closing `p`/`li`/cells/options, void elements, inline SVG and MathML, inert templates) and checked against the full parser in the tests; badly misnested markup (formatting tags crossing blocks, content foster-parented out of tables) can still match differently. Selectors that need content after the element (`:has()`, `:empty`, `:last-child`, `:only-child`, `:nth-last-child()`, `:last-of-type`, `:only-of-type`, `:contains()`, `:placeholder-shown`) throw `NotSupportedException`. On a 5,000-block page, listing the links takes 3.1 ms and 76 KB against 38 ms and 20 MB for HtmlAgilityPack (parse + XPath) and 37 ms and 10 MB for AngleSharp, and finding one element near the top takes 14 µs.
+The tree is followed with the usual HTML rules (implied `html`/`head`/`body`/`tbody`/`tr`, auto-closing `p`/`li`/cells/options, void elements, inline SVG and MathML, inert templates) and checked against the full parser in the tests; badly misnested markup (formatting tags crossing blocks, content foster-parented out of tables) can still match differently. Selectors that need content after the element (`:has()`, `:empty`, `:last-child`, `:only-child`, `:nth-last-child()`, `:last-of-type`, `:only-of-type`, `:contains()`, `:placeholder-shown`, `:dir()`, `:default`) throw `NotSupportedException`. On a 5,000-block page, listing the links takes 3.1 ms and 76 KB against 38 ms and 20 MB for HtmlAgilityPack (parse + XPath) and 37 ms and 10 MB for AngleSharp, and finding one element near the top takes 14 µs.
 
 ### Sanitizing untrusted HTML
 
@@ -283,7 +284,13 @@ using NkkinParser.Sanitization;
 
 string safe = HtmlSanitizer.SanitizeHtml(userComment);      // default allow-lists, shared instance
 
-var sanitizer = new HtmlSanitizer { BaseUri = new Uri("https://site.test/"), AllowDataImages = true };
+var sanitizer = new HtmlSanitizer
+{
+    BaseUri = new Uri("https://site.test/"),
+    AllowDataImages = true,
+    AllowDataAttributes = true,                             // allow data-* attributes
+    AllowAriaAttributes = true                              // allow aria-* attributes
+};
 sanitizer.AllowedTags.Remove("img");                        // every list is an editable set
 sanitizer.AllowedAttributes.Add("data-id");
 sanitizer.AllowedSchemes.Add("ftp");

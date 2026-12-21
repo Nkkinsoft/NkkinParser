@@ -35,12 +35,12 @@ public static class PlainTextExtensions
                     writer.WriteText(text.Data, preDepth > 0);
                     break;
                 case Element element when !IsSkipped(element):
-                    if (element.TagName == "br") writer.LineBreak();
-                    else if (element.TagName == "hr") writer.BlockBreak(1);
+                    if (element.Namespace == ElementNamespace.Html && element.TagName == "br") writer.LineBreak();
+                    else if (element.Namespace == ElementNamespace.Html && element.TagName == "hr") writer.BlockBreak(1);
                     else
                     {
                         BeforeElement(writer, element);
-                        if (element.TagName is "pre" or "listing" or "textarea") preDepth++;
+                        if (element.Namespace == ElementNamespace.Html && element.TagName is "pre" or "listing" or "textarea") preDepth++;
                         descend = element.FirstChild is not null;
                         if (!descend) AfterElement(writer, element, ref preDepth);
                     }
@@ -67,8 +67,9 @@ public static class PlainTextExtensions
     }
 
     private static bool IsSkipped(Element element) =>
-        element.Namespace == ElementNamespace.Html &&
-        element.TagName is "script" or "style" or "template" or "noscript" or "head" or "title" or "meta" or "link";
+        element.TagName is "script" or "style" ||
+        (element.Namespace == ElementNamespace.Html &&
+         element.TagName is "template" or "noscript" or "head" or "title" or "meta" or "link");
 
     private static void BeforeElement(Writer writer, Element element)
     {
@@ -80,8 +81,8 @@ public static class PlainTextExtensions
 
     private static void AfterElement(Writer writer, Element element, ref int preDepth)
     {
-        if (element.TagName is "pre" or "listing" or "textarea") preDepth--;
         if (element.Namespace != ElementNamespace.Html) return;
+        if (element.TagName is "pre" or "listing" or "textarea") preDepth--;
         int lines = BlockLines(element.TagName);
         if (lines > 0) writer.BlockBreak(lines);
     }

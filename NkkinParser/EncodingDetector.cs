@@ -1,4 +1,4 @@
-﻿using System.Collections.Frozen;
+using System.Collections.Frozen;
 using System.Text;
 
 namespace NkkinParser;
@@ -80,34 +80,53 @@ public static class EncodingDetector
 
         // 2. Sniff meta tags in the first 1024 bytes, scanning the raw bytes directly instead
         // of decoding the whole window to a string up front - only the (small) matched tag
-        // gets decoded, and only if a <meta> tag is actually present.
+        // gets decoded, and only if a <meta> tag is actually present. Skip HTML comments so
+        // commented-out <meta> tags cannot override encoding detection.
         int limit = Math.Min(bytes.Length, 1024);
         var snippet = bytes.Slice(0, limit);
 
-        int metaIndex = IndexOfAsciiCaseInsensitive(snippet, MetaTagLower, 0);
-        while (metaIndex != -1)
+        int pos = 0;
+        while (pos < snippet.Length)
         {
-            int afterName = metaIndex + MetaTagLower.Length;
-            if (afterName >= snippet.Length || !IsMetaTagBoundary(snippet[afterName]))
+            int lt = snippet.Slice(pos).IndexOf((byte)'<');
+            if (lt < 0) break;
+            pos += lt;
+
+            // Skip HTML comments: <!-- ... -->
+            if (pos + 4 <= snippet.Length &&
+                snippet[pos + 1] == (byte)'!' &&
+                snippet[pos + 2] == (byte)'-' &&
+                snippet[pos + 3] == (byte)'-')
             {
-                metaIndex = IndexOfAsciiCaseInsensitive(snippet, MetaTagLower, afterName);
+                int commentEnd = snippet.Slice(pos + 2).IndexOf("-->"u8);
+                if (commentEnd < 0) break;
+                pos = pos + 2 + commentEnd + 3;
                 continue;
             }
 
-            int closeOffset = FindMetaTagEnd(snippet, afterName);
-            if (closeOffset < 0) break;
-            var tagBytes = snippet.Slice(metaIndex, closeOffset + 1);
-            var charsetName = GetMetaCharset(tagBytes);
-            if (charsetName is not null)
+            if (pos + MetaTagLower.Length < snippet.Length &&
+                StartsWithAsciiCaseInsensitive(snippet.Slice(pos), MetaTagLower) &&
+                IsMetaTagBoundary(snippet[pos + MetaTagLower.Length]))
             {
-                var resolved = ResolveCharset(charsetName);
-                // WHATWG: a <meta> that claims UTF-16/32 is wrong by construction (the
-                // bytes it was read from were ASCII-compatible), so it means UTF-8.
-                if (resolved is UnicodeEncoding or UTF32Encoding) return Encoding.UTF8;
-                if (resolved is not null) return resolved;
+                int afterName = pos + MetaTagLower.Length;
+                int closeOffset = FindMetaTagEnd(snippet, afterName);
+                if (closeOffset < 0) break;
+                var tagBytes = snippet.Slice(pos, closeOffset - pos + 1);
+                var charsetName = GetMetaCharset(tagBytes);
+                if (charsetName is not null)
+                {
+                    var resolved = ResolveCharset(charsetName);
+                    // WHATWG: a <meta> that claims UTF-16/32 is wrong by construction (the
+                    // bytes it was read from were ASCII-compatible), so it means UTF-8.
+                    if (resolved is UnicodeEncoding or UTF32Encoding) return Encoding.UTF8;
+                    if (resolved is not null) return resolved;
+                }
+
+                pos = closeOffset + 1;
+                continue;
             }
 
-            metaIndex = IndexOfAsciiCaseInsensitive(snippet, MetaTagLower, closeOffset + 1);
+            pos++;
         }
 
         return Encoding.UTF8;
@@ -216,23 +235,16 @@ public static class EncodingDetector
         return null;
     }
 
-    // Case-insensitive ASCII substring search over raw bytes (needle must already be lowercase).
-    private static int IndexOfAsciiCaseInsensitive(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> needleLower, int start)
+    // Case-insensitive ASCII prefix check over raw bytes (prefixLower must already be lowercase).
+    private static bool StartsWithAsciiCaseInsensitive(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> prefixLower)
     {
-        if (needleLower.IsEmpty || start >= haystack.Length) return -1;
-
-        int last = haystack.Length - needleLower.Length;
-        for (int i = start; i <= last; i++)
+        if (haystack.Length < prefixLower.Length) return false;
+        for (int i = 0; i < prefixLower.Length; i++)
         {
-            bool match = true;
-            for (int j = 0; j < needleLower.Length; j++)
-            {
-                byte h = haystack[i + j];
-                if (h is >= (byte)'A' and <= (byte)'Z') h = (byte)(h + 32);
-                if (h != needleLower[j]) { match = false; break; }
-            }
-            if (match) return i;
+            byte h = haystack[i];
+            if (h is >= (byte)'A' and <= (byte)'Z') h = (byte)(h + 32);
+            if (h != prefixLower[i]) return false;
         }
-        return -1;
+        return true;
     }
 }
