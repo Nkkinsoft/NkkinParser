@@ -13,6 +13,10 @@ public sealed class HtmlLoadOptions
     public bool DetectCloudflareChallenge { get; init; } = true;
     /// <summary>Additional request headers, such as authorization or an application-specific user agent.</summary>
     public IDictionary<string, string> Headers { get; init; } = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Optional per-request timeout. When null, the HTTP client's default timeout applies.</summary>
+    public TimeSpan? Timeout { get; init; }
+    /// <summary>Whether the shared HTTP client follows redirect responses. Defaults to true. Ignored when a custom <see cref="HttpClient"/> is passed.</summary>
+    public bool AllowAutoRedirect { get; init; } = true;
 }
 
 /// <summary>Indicates that the response contains a Cloudflare browser verification page rather than target HTML.</summary>
@@ -32,7 +36,12 @@ public sealed class CloudflareChallengeException : HttpRequestException
 public static class HtmlLoader
 {
     private const int DefaultBufferSize = 16 * 1024;
-    private static readonly HttpClient SharedClient = CreateClient();
+    private const string DefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
+    private const string DefaultAccept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+    private const string DefaultAcceptLanguage = "en-US,en;q=0.9";
+
+    private static readonly HttpClient SharedClient = CreateClient(allowAutoRedirect: true);
+    private static readonly Lazy<HttpClient> SharedNoRedirectClient = new(() => CreateClient(allowAutoRedirect: false));
 
     /// <summary>Downloads and parses a URL using the shared configured HTTP client.</summary>
     public static Task<Document> LoadAsync(string url, CancellationToken cancellationToken = default) =>
@@ -57,6 +66,8 @@ public static class HtmlLoader
         options ??= new HtmlLoadOptions();
         if (options.MaxResponseBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxResponseBytes must be positive.");
+        if (options.Timeout is { } timeout && timeout <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(options), "Timeout must be positive.");
 
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         foreach (var header in options.Headers)
@@ -65,49 +76,82 @@ public static class HtmlLoader
                 throw new ArgumentException($"'{header.Key}' is not a valid request header.", nameof(options));
         }
 
-        var client = httpClient ?? SharedClient;
-        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        byte[] data = await ReadBoundedAsync(response.Content, options.MaxResponseBytes, cancellationToken).ConfigureAwait(false);
+        // Apply browser-like defaults per request only when using the shared client and the caller
+        // did not supply those headers, so custom values replace rather than append to defaults.
+        if (httpClient is null)
+        {
+            if (!request.Headers.Contains("User-Agent"))
+                request.Headers.TryAddWithoutValidation("User-Agent", DefaultUserAgent);
+            if (!request.Headers.Contains("Accept"))
+                request.Headers.TryAddWithoutValidation("Accept", DefaultAccept);
+            if (!request.Headers.Contains("Accept-Language"))
+                request.Headers.TryAddWithoutValidation("Accept-Language", DefaultAcceptLanguage);
+        }
 
-        if (options.DetectCloudflareChallenge && IsCloudflareChallenge(response, data))
-            throw new CloudflareChallengeException(response.RequestMessage?.RequestUri ?? url, response.StatusCode);
+        var client = httpClient ?? (options.AllowAutoRedirect ? SharedClient : SharedNoRedirectClient.Value);
+        CancellationTokenSource? timeoutCts = null;
+        CancellationToken effectiveToken = cancellationToken;
+        if (options.Timeout is { } reqTimeout)
+        {
+            timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(reqTimeout);
+            effectiveToken = timeoutCts.Token;
+        }
 
-        response.EnsureSuccessStatusCode();
+        try
+        {
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveToken).ConfigureAwait(false);
 
-        // As in a browser, the Content-Type charset outranks <meta charset> (a BOM still wins).
-        var transportEncoding = EncodingDetector.GetEncoding(response.Content.Headers.ContentType?.CharSet);
-        var document = HtmlParser.Parse(data, transportEncoding);
-        // The final URL after redirects, so relative links resolve against where the page really lives.
-        document.BaseUri = response.RequestMessage?.RequestUri ?? url;
-        return document;
+            // Fail fast on non-Cloudflare error responses before downloading up to MaxResponseBytes.
+            if (!response.IsSuccessStatusCode &&
+                !(options.DetectCloudflareChallenge && IsCloudflareResponse(response)))
+            {
+                response.EnsureSuccessStatusCode();
+            }
+
+            using var buffer = await ReadBoundedAsync(response.Content, options.MaxResponseBytes, effectiveToken).ConfigureAwait(false);
+            ReadOnlySpan<byte> data = buffer.TryGetBuffer(out var segment) ? segment.AsSpan() : buffer.ToArray();
+
+            if (options.DetectCloudflareChallenge && IsCloudflareChallenge(response, data))
+                throw new CloudflareChallengeException(response.RequestMessage?.RequestUri ?? url, response.StatusCode);
+
+            response.EnsureSuccessStatusCode();
+
+            // As in a browser, the Content-Type charset outranks <meta charset> (a BOM still wins).
+            var transportEncoding = EncodingDetector.GetEncoding(response.Content.Headers.ContentType?.CharSet);
+            var document = HtmlParser.Parse(data, transportEncoding);
+            // The final URL after redirects, so relative links resolve against where the page really lives.
+            document.BaseUri = response.RequestMessage?.RequestUri ?? url;
+            return document;
+        }
+        finally
+        {
+            timeoutCts?.Dispose();
+        }
     }
 
-    private static HttpClient CreateClient()
+    private static HttpClient CreateClient(bool allowAutoRedirect)
     {
         var handler = new SocketsHttpHandler
         {
             AutomaticDecompression = DecompressionMethods.All,
-            AllowAutoRedirect = true,
-            UseCookies = true,
-            CookieContainer = new CookieContainer(),
+            AllowAutoRedirect = allowAutoRedirect,
+            // Stateless shared client: never leak cookies between unrelated callers/sites.
+            UseCookies = false,
             ConnectTimeout = TimeSpan.FromSeconds(15),
             PooledConnectionLifetime = TimeSpan.FromMinutes(10)
         };
 
-        var client = new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(30) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36");
-        client.DefaultRequestHeaders.Accept.ParseAdd("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8");
-        client.DefaultRequestHeaders.AcceptLanguage.ParseAdd("en-US,en;q=0.9");
-        return client;
+        return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromSeconds(30) };
     }
 
-    private static async Task<byte[]> ReadBoundedAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
+    private static async Task<MemoryStream> ReadBoundedAsync(HttpContent content, int maxBytes, CancellationToken cancellationToken)
     {
         if (content.Headers.ContentLength is long length && length > maxBytes)
             throw new HttpRequestException($"The response is {length} bytes, exceeding the configured {maxBytes}-byte limit.");
 
         await using var input = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        using var output = new MemoryStream(content.Headers.ContentLength is > 0 and <= int.MaxValue ? (int)content.Headers.ContentLength.Value : DefaultBufferSize);
+        var output = new MemoryStream(content.Headers.ContentLength is > 0 and <= int.MaxValue ? (int)Math.Min(content.Headers.ContentLength.Value, maxBytes) : DefaultBufferSize);
         byte[] buffer = ArrayPool<byte>.Shared.Rent(DefaultBufferSize);
         try
         {
@@ -116,10 +160,18 @@ public static class HtmlLoader
                 int read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false);
                 if (read == 0) break;
                 if (output.Length + read > maxBytes)
+                {
+                    output.Dispose();
                     throw new HttpRequestException($"The response exceeded the configured {maxBytes}-byte limit.");
+                }
                 output.Write(buffer, 0, read);
             }
-            return output.ToArray();
+            return output;
+        }
+        catch
+        {
+            output.Dispose();
+            throw;
         }
         finally
         {
@@ -127,13 +179,22 @@ public static class HtmlLoader
         }
     }
 
+    private static bool IsCloudflareResponse(HttpResponseMessage response) =>
+        response.Headers.Contains("cf-ray") ||
+        (response.Headers.Server?.Any(p => p.Product?.Name?.Contains("cloudflare", StringComparison.OrdinalIgnoreCase) == true) ?? false);
+
     private static bool IsCloudflareChallenge(HttpResponseMessage response, ReadOnlySpan<byte> body)
     {
-        bool cloudflare = response.Headers.Contains("cf-ray") ||
-            (response.Headers.Server?.Any(p => p.Product?.Name?.Contains("cloudflare", StringComparison.OrdinalIgnoreCase) == true) ?? false);
-        if (!cloudflare) return false;
+        if (!IsCloudflareResponse(response)) return false;
 
-        if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.ServiceUnavailable) return true;
+        if (response.Headers.TryGetValues("cf-mitigated", out var mitigated))
+        {
+            foreach (var v in mitigated)
+            {
+                if (v.Contains("challenge", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+        }
+
         if (body.Length == 0) return false;
 
         string sample = System.Text.Encoding.UTF8.GetString(body[..Math.Min(body.Length, 32 * 1024)]);

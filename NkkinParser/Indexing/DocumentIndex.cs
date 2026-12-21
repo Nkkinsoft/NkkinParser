@@ -1,4 +1,4 @@
-﻿using System.Collections.Frozen;
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 
@@ -16,6 +16,7 @@ public sealed class DocumentIndex
     private readonly FrozenDictionary<string, ImmutableArray<Element>> _ids;
     private readonly FrozenDictionary<string, ImmutableArray<Element>> _classes;
     private readonly FrozenDictionary<string, ImmutableArray<Element>> _tags;
+    private readonly Dictionary<Element, int> _ranks;
 
     internal int ElementCount { get; private set; }
     internal Document IndexedDocument => _document;
@@ -28,12 +29,14 @@ public sealed class DocumentIndex
     {
         _document = document ?? throw new ArgumentNullException(nameof(document));
 
-        var idsBuilder = ImmutableDictionary.CreateBuilder<string, ImmutableArray<Element>.Builder>(StringComparer.Ordinal);
-        var classesBuilder = ImmutableDictionary.CreateBuilder<string, ImmutableArray<Element>.Builder>(StringComparer.OrdinalIgnoreCase);
-        var tagsBuilder = ImmutableDictionary.CreateBuilder<string, ImmutableArray<Element>.Builder>(StringComparer.OrdinalIgnoreCase);
+        var idsBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.Ordinal);
+        var classesBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.OrdinalIgnoreCase);
+        var tagsBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.OrdinalIgnoreCase);
+        var ranks = new Dictionary<Element, int>();
 
-        Index(document.DocumentElement, idsBuilder, classesBuilder, tagsBuilder);
+        Index(document.DocumentElement, idsBuilder, classesBuilder, tagsBuilder, ranks);
 
+        _ranks = ranks;
         _ids = idsBuilder.ToFrozenDictionary(
             kvp => kvp.Key,
             kvp => kvp.Value.DrainToImmutable(),
@@ -50,18 +53,22 @@ public sealed class DocumentIndex
 
     private void Index(
         Element? element,
-        ImmutableDictionary<string, ImmutableArray<Element>.Builder>.Builder idsBuilder,
-        ImmutableDictionary<string, ImmutableArray<Element>.Builder>.Builder classesBuilder,
-        ImmutableDictionary<string, ImmutableArray<Element>.Builder>.Builder tagsBuilder)
+        Dictionary<string, ImmutableArray<Element>.Builder> idsBuilder,
+        Dictionary<string, ImmutableArray<Element>.Builder> classesBuilder,
+        Dictionary<string, ImmutableArray<Element>.Builder> tagsBuilder,
+        Dictionary<Element, int> ranks)
     {
         if (element is null) return;
+
+        var idLookup = idsBuilder.GetAlternateLookup<ReadOnlySpan<char>>();
+        var classLookup = classesBuilder.GetAlternateLookup<ReadOnlySpan<char>>();
 
         var pending = new Stack<Element>();
         pending.Push(element);
         while (pending.Count > 0)
         {
             var current = pending.Pop();
-            IndexElement(current, idsBuilder, classesBuilder, tagsBuilder);
+            IndexElement(current, idLookup, classLookup, tagsBuilder, ranks);
             if (current.IsTemplate) continue; // template content is inert
 
             for (var child = current.LastChild; child is not null; child = child.PreviousSibling)
@@ -73,27 +80,34 @@ public sealed class DocumentIndex
 
     private void IndexElement(
         Element element,
-        ImmutableDictionary<string, ImmutableArray<Element>.Builder>.Builder idsBuilder,
-        ImmutableDictionary<string, ImmutableArray<Element>.Builder>.Builder classesBuilder,
-        ImmutableDictionary<string, ImmutableArray<Element>.Builder>.Builder tagsBuilder)
+        Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> idsLookup,
+        Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> classesLookup,
+        Dictionary<string, ImmutableArray<Element>.Builder> tagsBuilder,
+        Dictionary<Element, int> ranks)
     {
-        ElementCount++;
+        ranks[element] = ElementCount++;
         var attributes = element.ReadAttributes;
 
         if (attributes.TryGetSpan("id", out var id) && !id.IsEmpty)
-            Add(idsBuilder, id.ToString(), element);
+            AddSpan(idsLookup, id, element);
 
         if (attributes.TryGetSpan("class", out var cls) && !cls.IsEmpty)
         {
-            foreach (var c in HtmlUtils.SplitClassList(cls.ToString()))
-                Add(classesBuilder, c, element);
+            int i = 0;
+            while (i < cls.Length)
+            {
+                while (i < cls.Length && HtmlUtils.IsHtmlSpace(cls[i])) i++;
+                int start = i;
+                while (i < cls.Length && !HtmlUtils.IsHtmlSpace(cls[i])) i++;
+                if (i > start) AddSpan(classesLookup, cls.Slice(start, i - start), element);
+            }
         }
 
         Add(tagsBuilder, element.TagName, element);
     }
 
     private static void Add(
-        ImmutableDictionary<string, ImmutableArray<Element>.Builder>.Builder map,
+        Dictionary<string, ImmutableArray<Element>.Builder> map,
         string key,
         Element element)
     {
@@ -106,6 +120,20 @@ public sealed class DocumentIndex
             return;
         list.Add(element);
     }
+
+    private static void AddSpan(
+        Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> lookup,
+        ReadOnlySpan<char> key,
+        Element element)
+    {
+        if (!lookup.TryGetValue(key, out var list))
+            lookup[key] = list = ImmutableArray.CreateBuilder<Element>();
+        else if (list.Count > 0 && ReferenceEquals(list[^1], element))
+            return;
+        list.Add(element);
+    }
+
+    internal int GetRank(Element element) => _ranks.TryGetValue(element, out int rank) ? rank : int.MaxValue;
 
     /// <summary>Gets the first element with the given id (as <c>getElementById</c> does).</summary>
     public bool TryGetById(string id, out Element? element)

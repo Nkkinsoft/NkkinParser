@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
 
 namespace NkkinParser;
@@ -10,8 +9,7 @@ namespace NkkinParser;
 public static class QueryValueExtensions
 {
     // Parsed selector texts: the element selector of each comma branch and what to read from its matches.
-    private static readonly ConcurrentDictionary<string, Branch[]> _cache = new();
-    private const int CacheLimit = 512;
+    private static readonly BoundedCache<Branch[]> _cache = new(512);
 
     internal enum Read : byte { TextContent, OwnText, Attribute }
 
@@ -37,8 +35,7 @@ public static class QueryValueExtensions
         var branches = Parse(selector);
         var values = ImmutableArray.CreateBuilder<string>();
 
-        bool shared = branches.Length > 1 && branches.All(b => b.Selector is not null && b.Read == branches[0].Read && b.Attribute == branches[0].Attribute);
-        if (shared)
+        if (CanShareSelector(branches))
         {
             string combined = string.Join(", ", branches.Select(b => b.Selector));
             foreach (var element in Matches(root, combined)) Collect(element, branches[0], values);
@@ -63,11 +60,124 @@ public static class QueryValueExtensions
         ArgumentNullException.ThrowIfNull(root);
         ArgumentNullException.ThrowIfNull(selector);
         var branches = Parse(selector);
-        // A whole-text query needs only the first match.
-        if (branches is [{ Selector: { } only, Read: Read.TextContent }])
-            return First(root, only)?.TextContent;
-        var all = QueryValues(root, selector);
-        return all.Length > 0 ? all[0] : null;
+
+        if (CanShareSelector(branches))
+        {
+            string combined = string.Join(", ", branches.Select(b => b.Selector));
+            return FindFirstValue(root, combined, branches[0]);
+        }
+
+        foreach (var branch in branches)
+        {
+            if (branch.Selector is null)
+            {
+                if (TryGetFirstValue(root, branch, out var own)) return own;
+                continue;
+            }
+            if (FindFirstValue(root, branch.Selector, branch) is { } found) return found;
+        }
+        return null;
+    }
+
+    private static bool CanShareSelector(Branch[] branches)
+    {
+        if (branches.Length <= 1 || branches[0].Selector is null) return false;
+        var first = branches[0];
+        for (int i = 1; i < branches.Length; i++)
+        {
+            if (branches[i].Selector is null ||
+                branches[i].Read != first.Read ||
+                !string.Equals(branches[i].Attribute, first.Attribute, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
+    }
+
+    private static string? FindFirstValue(Node root, string selector, Branch branch)
+    {
+        if (branch.Read == Read.TextContent)
+            return First(root, selector)?.TextContent;
+
+        Element? start;
+        Element? scope;
+        if (root is Document doc)
+        {
+            start = doc.DocumentElement;
+            scope = null;
+        }
+        else if (root is Element el)
+        {
+            start = el;
+            scope = el;
+        }
+        else
+        {
+            return null;
+        }
+
+        if (start is null) return null;
+        var compiled = DocumentExtensions.Compile(selector);
+        Element? node = start;
+        while (node is not null)
+        {
+            if (!ReferenceEquals(node, scope) && compiled.MatchesWithScope(node, scope) &&
+                TryGetFirstValue(node, branch, out var value))
+            {
+                return value;
+            }
+
+            Element? next = !ReferenceEquals(node, start) && node.IsTemplate ? null : FirstElementChild(node);
+            while (next is null && node is not null && !ReferenceEquals(node, start))
+            {
+                next = NextElementSibling(node);
+                if (next is null) node = node.Parent as Element;
+            }
+            node = next;
+        }
+        return null;
+    }
+
+    private static Element? FirstElementChild(Element element)
+    {
+        for (var c = element.FirstChild; c is not null; c = c.NextSibling)
+            if (c is Element e) return e;
+        return null;
+    }
+
+    private static Element? NextElementSibling(Element element)
+    {
+        for (var c = element.NextSibling; c is not null; c = c.NextSibling)
+            if (c is Element e) return e;
+        return null;
+    }
+
+    private static bool TryGetFirstValue(Node node, Branch branch, out string value)
+    {
+        switch (branch.Read)
+        {
+            case Read.Attribute:
+                if (node is Element e && e.GetAttribute(branch.Attribute!) is { } attrVal)
+                {
+                    value = attrVal;
+                    return true;
+                }
+                value = string.Empty;
+                return false;
+            case Read.OwnText:
+                for (var child = node.FirstChild; child is not null; child = child.NextSibling)
+                {
+                    if (child is Text text)
+                    {
+                        value = text.Data;
+                        return true;
+                    }
+                }
+                value = string.Empty;
+                return false;
+            default:
+                value = node.TextContent;
+                return true;
+        }
     }
 
     private static ImmutableArray<Element> Matches(Node root, string selector) => root switch
@@ -101,16 +211,13 @@ public static class QueryValueExtensions
         }
     }
 
-    internal static Branch[] Parse(string selector)
+    internal static Branch[] Parse(string selector) => _cache.GetOrAdd(selector, static s =>
     {
-        if (_cache.TryGetValue(selector, out var cached)) return cached;
-        var parts = SplitTopLevel(selector, ',');
+        var parts = SplitTopLevel(s, ',');
         var branches = new Branch[parts.Count];
         for (int i = 0; i < parts.Count; i++) branches[i] = ParseBranch(parts[i].Trim());
-        if (_cache.Count >= CacheLimit) _cache.Clear();
-        _cache[selector] = branches;
         return branches;
-    }
+    });
 
     private static Branch ParseBranch(string branch)
     {
@@ -123,7 +230,9 @@ public static class QueryValueExtensions
         if (name.Equals("text", StringComparison.OrdinalIgnoreCase)) return new Branch(element, Read.OwnText, null);
         if (name.StartsWith("attr(", StringComparison.OrdinalIgnoreCase) && name.EndsWith(")"))
         {
-            var attribute = name[5..^1].Trim().Trim('"').Trim('\'').Trim();
+            var attribute = name[5..^1].Trim();
+            if (attribute.Length >= 2 && attribute[0] is '"' or '\'' && attribute[^1] == attribute[0])
+                attribute = attribute[1..^1].Trim();
             if (attribute.IsEmpty) throw new ArgumentException($"'{branch}' names no attribute.", nameof(branch));
             return new Branch(element, Read.Attribute, attribute.ToString());
         }
@@ -149,7 +258,7 @@ public static class QueryValueExtensions
                 case '\\': i++; break;
                 case '"' or '\'': quote = c; break;
                 case '(' or '[': depth++; break;
-                case ')' or ']': depth--; break;
+                case ')' or ']': if (depth > 0) depth--; break;
                 case ':' when depth == 0 && i + 1 < s.Length && s[i + 1] == ':':
                     found = i;
                     i++;
@@ -176,7 +285,7 @@ public static class QueryValueExtensions
             if (c == '\\') { i++; continue; }
             if (c is '"' or '\'') quote = c;
             else if (c is '(' or '[') depth++;
-            else if (c is ')' or ']') depth--;
+            else if (c is ')' or ']') { if (depth > 0) depth--; }
             else if (c == separator && depth == 0)
             {
                 parts.Add(s[start..i]);

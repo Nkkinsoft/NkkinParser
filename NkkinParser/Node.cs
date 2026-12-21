@@ -1,4 +1,4 @@
-﻿using System.Buffers;
+using System.Buffers;
 using System.Text;
 
 using System;
@@ -296,6 +296,8 @@ public sealed partial class Document : Node
     /// </summary>
     public Uri? BaseUri { get; set; }
 
+    internal bool IsQuirksMode { get; set; }
+
     internal override void AppendChildUnchecked(Node child)
     {
         base.AppendChildUnchecked(child);
@@ -349,14 +351,17 @@ public sealed partial class Document : Node
     /// (itself resolved against <see cref="BaseUri"/>), else <see cref="BaseUri"/>. Returns null when
     /// the URL is relative and there is no base to resolve it against, or when it is malformed.
     /// </summary>
-    public Uri? ResolveUrl(string? url)
+    public Uri? ResolveUrl(string? url) => ResolveUrlWithBase(url, GetEffectiveBaseUri());
+
+    internal Uri? GetEffectiveBaseUri() => GetBaseElementUri() ?? BaseUri;
+
+    internal static Uri? ResolveUrlWithBase(string? url, Uri? baseUri)
     {
         if (url is null) return null;
         var trimmed = url.Trim();
-        if (trimmed.Length == 0) return GetBaseElementUri() ?? BaseUri;
+        if (trimmed.Length == 0) return baseUri;
 
         if (Uri.TryCreate(trimmed, UriKind.Absolute, out var absolute) && !IsUnixPathMisread(trimmed, absolute)) return absolute;
-        var baseUri = GetBaseElementUri() ?? BaseUri;
         if (baseUri is null) return null;
         return Uri.TryCreate(baseUri, trimmed, out var resolved) ? resolved : null;
     }
@@ -393,13 +398,14 @@ public sealed partial class Document : Node
         return null;
     }
 
-    private protected override Node CloneSelf() => new Document { BaseUri = BaseUri };
+    private protected override Node CloneSelf() => new Document { BaseUri = BaseUri, IsQuirksMode = IsQuirksMode };
 
     internal override void ResetForPool()
     {
         base.ResetForPool();
         DocumentElement = null;
         BaseUri = null;
+        IsQuirksMode = false;
     }
 }
 
@@ -439,7 +445,7 @@ public sealed partial class Element : Node
         get => HtmlSerializer.Serialize(this, false);
         set
         {
-            var nodes = HtmlParser.ParseFragment(value ?? string.Empty, TagName.Length == 0 ? "body" : TagName, Namespace);
+            var nodes = HtmlParser.ParseFragment(value ?? string.Empty, TagName.Length == 0 ? "body" : TagName, Namespace, OwnerDocument?.IsQuirksMode ?? false);
             RemoveAllChildren();
             foreach (var node in nodes) AppendChildUnchecked(node);
         }
@@ -466,7 +472,7 @@ public sealed partial class Element : Node
         {
             if (!ReadAttributes.TryGetSpan("class", out var value) || value.IsEmpty) return [];
             var parts = HtmlUtils.SplitClassList(value.ToString());
-            return parts.Length < 2 ? parts : parts.Distinct(StringComparer.Ordinal).ToArray();
+            return parts.Length < 2 ? parts : parts.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
     }
 
@@ -812,6 +818,8 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
     }
 
     internal string GetNameAt(int index) => _items[index].Name;
+
+    internal void SetNameAt(int index, string name) => _items[index] = _items[index] with { Name = name };
 
     internal ReadOnlySpan<char> GetValueSpanAt(int index)
     {

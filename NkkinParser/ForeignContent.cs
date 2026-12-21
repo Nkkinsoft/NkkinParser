@@ -49,20 +49,11 @@ internal static class ForeignContent
     {
         var map = element.Namespace == ElementNamespace.Svg ? SvgAttributes : MathAttributes;
         var attrs = element.ReadAttributes;
-        if (attrs.Count == 0) return;
-
-        bool needsWork = false;
         for (int i = 0; i < attrs.Count; i++)
         {
-            if (map.ContainsKey(attrs.GetNameAt(i))) { needsWork = true; break; }
+            if (map.TryGetValue(attrs.GetNameAt(i), out var cased))
+                attrs.SetNameAt(i, cased);
         }
-        if (!needsWork) return;
-
-        var pairs = new (string Name, string Value)[attrs.Count];
-        for (int i = 0; i < pairs.Length; i++) pairs[i] = (attrs.GetNameAt(i), attrs.GetValueSpanAt(i).ToString());
-        attrs.Clear();
-        foreach (var (name, value) in pairs)
-            attrs.Add(map.TryGetValue(name, out var cased) ? cased : name, value);
     }
 
     /// <summary>Start tags that end foreign content and continue as ordinary HTML.</summary>

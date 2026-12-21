@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Collections.Immutable;
 
 namespace NkkinParser.XPath;
@@ -18,8 +17,7 @@ namespace NkkinParser.XPath;
 /// </remarks>
 public sealed class XPathExpression
 {
-    private static readonly ConcurrentDictionary<string, XPathExpression> Cache = new(StringComparer.Ordinal);
-    private const int CacheLimit = 512;
+    private static readonly BoundedCache<XPathExpression> Cache = new(512);
 
     private readonly XExpr _root;
 
@@ -43,15 +41,8 @@ public sealed class XPathExpression
     }
 
     // Process-wide cache used by the extension methods, keyed on the expression text.
-    internal static XPathExpression GetCached(string expression)
-    {
-        ArgumentNullException.ThrowIfNull(expression);
-        if (Cache.TryGetValue(expression, out var hit)) return hit;
-        var compiled = Compile(expression);
-        if (Cache.Count >= CacheLimit) Cache.Clear();
-        Cache[expression] = compiled;
-        return compiled;
-    }
+    internal static XPathExpression GetCached(string expression) =>
+        Cache.GetOrAdd(expression, static expr => Compile(expr));
 
     /// <summary>
     /// Evaluates the expression with <paramref name="context"/> as the context node.

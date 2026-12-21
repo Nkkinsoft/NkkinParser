@@ -89,11 +89,12 @@ public static class ExtractionExtensions
             if (element is not { Namespace: ElementNamespace.Html, TagName: "img" }) continue;
             var src = element.GetAttribute("src")?.Trim();
             var srcset = element.GetAttribute("srcset");
-            var candidates = srcset is null ? [] : ParseSrcset(resolver, srcset);
+            var parsedCandidates = srcset is null ? null : SrcsetParser.Parse(srcset);
+            var candidates = parsedCandidates is null ? [] : ResolveSrcset(resolver, parsedCandidates);
             if (string.IsNullOrEmpty(src))
             {
                 if (candidates.Count == 0) continue;
-                src = srcset!.Trim().Split(',')[0].Trim().Split(' ', 2)[0];
+                src = parsedCandidates![0].Url;
             }
             builder.Add(new PageImage(element, src, resolver.Resolve(src), element.GetAttribute("alt"),
                 Dimension(element.GetAttribute("width")), Dimension(element.GetAttribute("height")), candidates));
@@ -126,16 +127,11 @@ public static class ExtractionExtensions
         return string.Join(" ", alts);
     }
 
-    private static List<(Uri Url, string Descriptor)> ParseSrcset(UrlResolver resolver, string srcset)
+    private static List<(Uri Url, string Descriptor)> ResolveSrcset(UrlResolver resolver, List<(string Url, string Descriptor)> parsed)
     {
-        var result = new List<(Uri, string)>();
-        foreach (var part in srcset.Split(','))
+        var result = new List<(Uri, string)>(parsed.Count);
+        foreach (var (url, descriptor) in parsed)
         {
-            var candidate = part.Trim();
-            if (candidate.Length == 0) continue;
-            int space = candidate.IndexOfAny([' ', '\t', '\n', '\r', '\f']);
-            var url = space < 0 ? candidate : candidate[..space];
-            var descriptor = space < 0 ? "" : candidate[space..].Trim();
             if (resolver.Resolve(url) is { } resolved) result.Add((resolved, descriptor));
         }
         return result;

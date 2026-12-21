@@ -92,7 +92,7 @@ public sealed class HtmlForm
             switch (field.Kind)
             {
                 case FormFieldKind.Button:
-                    if (submitter is null || submitterUsed || field.Name != submitter) break;
+                    if (submitter is null || submitterUsed || field.Name != submitter || field.Type is not ("submit" or "image")) break;
                     submitterUsed = true;
                     if (field.Type == "image")
                     {
@@ -155,7 +155,9 @@ public sealed class HtmlForm
     // application/x-www-form-urlencoded: unreserved bytes as they are, space as '+', the rest as %XX of UTF-8.
     private static void AppendEncoded(StringBuilder sb, string value)
     {
+        const string Hex = "0123456789ABCDEF";
         Span<byte> bytes = stackalloc byte[4];
+        Span<char> single = stackalloc char[1];
         for (int i = 0; i < value.Length; i++)
         {
             char c = value[i];
@@ -177,9 +179,14 @@ public sealed class HtmlForm
             }
             else
             {
-                count = Encoding.UTF8.GetBytes(char.IsSurrogate(c) ? "\uFFFD" : c.ToString(), bytes);
+                single[0] = char.IsSurrogate(c) ? '\uFFFD' : c;
+                count = Encoding.UTF8.GetBytes(single, bytes);
             }
-            for (int b = 0; b < count; b++) sb.Append('%').Append(bytes[b].ToString("X2"));
+            for (int b = 0; b < count; b++)
+            {
+                byte v = bytes[b];
+                sb.Append('%').Append(Hex[v >> 4]).Append(Hex[v & 0xF]);
+            }
         }
     }
 
@@ -187,7 +194,7 @@ public sealed class HtmlForm
     {
         var document = form.OwnerDocument;
         string? action = form.GetAttribute("action")?.Trim();
-        Uri? actionUrl = document is null ? null : document.ResolveUrl(string.IsNullOrEmpty(action) ? "" : action);
+        Uri? actionUrl = Document.ResolveUrlWithBase(string.IsNullOrEmpty(action) ? "" : action, document?.GetEffectiveBaseUri());
 
         string method = form.GetAttribute("method")?.Trim().ToLowerInvariant() switch
         {
@@ -204,7 +211,8 @@ public sealed class HtmlForm
 
         var fields = ImmutableArray.CreateBuilder<FormField>();
         string? formId = form.GetAttribute("id");
-        Node scope = (Node?)document ?? form;
+        // Only walk the whole document when the form has an id that external form="id" controls can target.
+        Node scope = !string.IsNullOrEmpty(formId) && document is not null ? document : form;
         var walker = new Node.ElementWalker(scope);
         for (var e = walker.Next(); e is not null; e = walker.Next())
         {
@@ -273,7 +281,7 @@ public sealed class FormField
 
     /// <summary>
     /// The value as the page sets it: the <c>value</c> attribute (<c>on</c> for a checkbox or radio without
-    /// one), a textarea's text, or for a select the first selected option's value (empty when none).
+    /// one), a textarea's text, or for a select the selected option's value (empty when none).
     /// </summary>
     public string Value { get; }
 
@@ -297,24 +305,36 @@ public sealed class FormField
         get
         {
             if (Kind != FormFieldKind.Select) yield break;
-            bool any = false;
+            if (Type == "select")
+            {
+                // HTML spec: in a single-choice select, the last selected option wins.
+                for (int i = Options.Length - 1; i >= 0; i--)
+                {
+                    var option = Options[i];
+                    if (option.IsSelected && !option.IsDisabled)
+                    {
+                        yield return option.Value;
+                        yield break;
+                    }
+                }
+                // A single-choice select with nothing selected shows, and submits, its first enabled option
+                // (unless it is a list box, size > 1).
+                if (!HasListBoxSize)
+                {
+                    foreach (var option in Options)
+                    {
+                        if (option.IsDisabled) continue;
+                        yield return option.Value;
+                        yield break;
+                    }
+                }
+                yield break;
+            }
+
             foreach (var option in Options)
             {
                 if (!option.IsSelected || option.IsDisabled) continue;
-                any = true;
                 yield return option.Value;
-                if (Type == "select") yield break;
-            }
-            // A single-choice select with nothing selected shows, and submits, its first enabled option
-            // (unless it is a list box, size > 1).
-            if (!any && Type == "select" && !HasListBoxSize)
-            {
-                foreach (var option in Options)
-                {
-                    if (option.IsDisabled) continue;
-                    yield return option.Value;
-                    yield break;
-                }
             }
         }
     }
@@ -322,12 +342,19 @@ public sealed class FormField
     private bool HasListBoxSize =>
         int.TryParse(Element.GetAttribute("size"), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var size) && size > 1;
 
+    private static bool IsInsideDatalist(Element e)
+    {
+        for (var p = e.Parent as Element; p is not null; p = p.Parent as Element)
+            if (p.Namespace == ElementNamespace.Html && p.TagName == "datalist") return true;
+        return false;
+    }
+
     internal static FormField Read(Element e)
     {
         string name = e.GetAttribute("name") ?? "";
         bool disabled = Selectors.FormState.IsDisabled(e);
         bool required = e.HasAttribute("required");
-        bool inDatalist = e.Closest("datalist") is not null;
+        bool inDatalist = IsInsideDatalist(e);
 
         switch (e.TagName)
         {

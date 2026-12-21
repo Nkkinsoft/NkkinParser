@@ -1,4 +1,4 @@
-﻿using NkkinParser.Indexing;
+using NkkinParser.Indexing;
 using System.Collections.Immutable;
 
 namespace NkkinParser.Selectors;
@@ -45,13 +45,6 @@ public sealed class CompiledSelector
     public Element? QuerySelector(Document document, DocumentIndex? index = null) =>
         Collect(document.DocumentElement, index, exclude: null, results: null, firstOnly: true);
 
-    private int CapacityHint(DocumentIndex index)
-    {
-        long estimate = 0;
-        foreach (var branch in _roots) estimate += EstimateCandidates(branch, index);
-        return (int)Math.Min(estimate, 16384);
-    }
-
     // DOM semantics for Element.querySelector(All): descendants only, never the element itself.
     internal ImmutableArray<Element> QueryDescendants(Element scope)
     {
@@ -64,14 +57,7 @@ public sealed class CompiledSelector
         Collect(scope, null, exclude: scope, results: null, firstOnly: true);
 
     /// <summary>True if <paramref name="element"/> matches any branch of the selector list.</summary>
-    public bool Matches(Element element)
-    {
-        foreach (var root in _roots)
-        {
-            if (MatchesInternal(element, root, scope: null)) return true;
-        }
-        return false;
-    }
+    public bool Matches(Element element) => MatchesAny(element, scope: null);
 
     private Element? Collect(Element? root, DocumentIndex? index, Element? exclude, ImmutableArray<Element>.Builder? results, bool firstOnly)
     {
@@ -95,7 +81,7 @@ public sealed class CompiledSelector
         // Several branches can match the same element, and the union must be in document order
         // whatever the branch order. Gathering candidates through the index only pays off when the
         // branches are selective; if together they touch more than a quarter of the elements, a
-        // single document-order walk is cheaper than a de-dupe set plus an ordering walk.
+        // single document-order walk is cheaper than a de-dupe set plus sorting.
         long candidates = 0;
         foreach (var branch in _roots) candidates += EstimateCandidates(branch, index);
         if (candidates > index.ElementCount / 4) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly);
@@ -111,18 +97,32 @@ public sealed class CompiledSelector
         }
         if (seen.Count == 0) return null;
 
-        var order = new Stack<Element>();
-        order.Push(index.DocumentElement ?? root);
-        while (order.Count > 0)
+        if (seen.Count == 1)
         {
-            var current = order.Pop();
-            if (seen.Contains(current))
+            foreach (var only in seen)
             {
-                if (firstOnly) return current;
-                results!.Add(current);
+                if (firstOnly) return only;
+                results!.Add(only);
+                return null;
             }
-            PushChildrenInReverse(current, order);
         }
+
+        if (firstOnly)
+        {
+            Element? best = null;
+            int bestRank = int.MaxValue;
+            foreach (var element in seen)
+            {
+                int rank = index.GetRank(element);
+                if (rank < bestRank) { bestRank = rank; best = element; }
+            }
+            return best;
+        }
+
+        var ordered = new Element[seen.Count];
+        seen.CopyTo(ordered);
+        Array.Sort(ordered, (a, b) => index.GetRank(a).CompareTo(index.GetRank(b)));
+        results!.AddRange(ordered);
         return null;
     }
 
@@ -164,11 +164,22 @@ public sealed class CompiledSelector
         return null;
     }
 
+    private static ImmutableArray<Element> RarestClassCandidates(string[] classes, DocumentIndex index)
+    {
+        var best = index.GetClassCandidates(classes[0]);
+        for (int i = 1; i < classes.Length && best.Length > 0; i++)
+        {
+            var next = index.GetClassCandidates(classes[i]);
+            if (next.Length < best.Length) best = next;
+        }
+        return best;
+    }
+
     private static int EstimateCandidates(Selector root, DocumentIndex index)
     {
         var c = root.Compound;
         if (!string.IsNullOrEmpty(c.Id)) return index.GetAllById(c.Id).Length;
-        if (c.Classes.Length > 0) return index.GetClassCandidates(c.Classes[0]).Length;
+        if (c.Classes.Length > 0) return RarestClassCandidates(c.Classes, index).Length;
         if (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*") return index.GetTagCandidates(c.TagName).Length;
         return index.ElementCount;
     }
@@ -177,7 +188,7 @@ public sealed class CompiledSelector
     {
         var c = root.Compound;
         if (!string.IsNullOrEmpty(c.Id)) return index.GetAllById(c.Id);
-        if (c.Classes.Length > 0) return index.GetClassCandidates(c.Classes[0]);
+        if (c.Classes.Length > 0) return RarestClassCandidates(c.Classes, index);
         if (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*") return index.GetTagCandidates(c.TagName);
 
         return index.DocumentElement is { } documentElement ? Descendants(documentElement) : [];
@@ -206,6 +217,8 @@ public sealed class CompiledSelector
 
     internal bool MatchesScoped(Element element, Element scope) => MatchesAny(element, scope);
 
+    internal bool MatchesWithScope(Element element, Element? scope) => MatchesAny(element, scope);
+
     // Element queries bind :scope to the element they run on (exclude is that element); document
     // queries leave it null, where :scope means the root element.
     private bool MatchesAny(Element element, Element? scope)
@@ -216,7 +229,7 @@ public sealed class CompiledSelector
         for (int i = 0; i < roots.Length; i++)
         {
             if (tags[i] is { } tag && !SameTag(tagName, tag)) continue;
-            if (MatchesInternal(element, roots[i], scope)) return true;
+            if (MatchesInternal(element, roots[i], scope, skipTagCheck: true)) return true;
         }
         return false;
     }
@@ -227,9 +240,9 @@ public sealed class CompiledSelector
     private static bool SameTag(string a, string b) =>
         a.Length == b.Length && (ReferenceEquals(a, b) || string.Equals(a, b, StringComparison.OrdinalIgnoreCase));
 
-    private static bool MatchesInternal(Element element, Selector selector, Element? scope)
+    private static bool MatchesInternal(Element element, Selector selector, Element? scope, bool skipTagCheck = false)
     {
-        if (!MatchesCompound(element, selector.Compound, scope)) return false;
+        if (!MatchesCompound(element, selector.Compound, scope, skipTagCheck)) return false;
 
         if (selector.Next == null) return true;
 
@@ -272,9 +285,9 @@ public sealed class CompiledSelector
         return false;
     }
 
-    private static bool MatchesCompound(Element element, CompoundSelector compound, Element? scope)
+    private static bool MatchesCompound(Element element, CompoundSelector compound, Element? scope, bool skipTagCheck = false)
     {
-        if (!string.IsNullOrEmpty(compound.TagName) && compound.TagName != "*" && !string.Equals(element.TagName, compound.TagName, StringComparison.OrdinalIgnoreCase))
+        if (!skipTagCheck && !string.IsNullOrEmpty(compound.TagName) && compound.TagName != "*" && !SameTag(element.TagName, compound.TagName))
             return false;
 
         var attributes = element.ReadAttributes;
@@ -308,16 +321,16 @@ public sealed class CompiledSelector
                     if (val.Equals(expected, cmp)) return false;
                     break;
                 case AttributeOperator.StartsWith:
-                    if (!val.StartsWith(expected, cmp)) return false;
+                    if (expected.IsEmpty || !val.StartsWith(expected, cmp)) return false;
                     break;
                 case AttributeOperator.EndsWith:
-                    if (!val.EndsWith(expected, cmp)) return false;
+                    if (expected.IsEmpty || !val.EndsWith(expected, cmp)) return false;
                     break;
                 case AttributeOperator.Includes:
                     if (!HtmlUtils.ClassListContains(val, expected, cmp)) return false;
                     break;
                 case AttributeOperator.Substring:
-                    if (val.IndexOf(expected, cmp) < 0) return false;
+                    if (expected.IsEmpty || val.IndexOf(expected, cmp) < 0) return false;
                     break;
                 case AttributeOperator.DashMatch:
                     if (!val.Equals(expected, cmp) &&
@@ -446,7 +459,7 @@ public sealed class CompiledSelector
                     break;
 
                 case PseudoClassType.Contains:
-                    if (pc.Argument.Length > 0 && element.TextContent.IndexOf(pc.Argument, StringComparison.Ordinal) < 0) return false;
+                    if (pc.Argument.Length > 0 && !ContainsText(element, pc.Argument)) return false;
                     break;
 
                 case PseudoClassType.Lang:
@@ -658,9 +671,53 @@ public sealed class CompiledSelector
     {
         if (a == 0) return index == b;
 
-        int diff = index - b;
+        long diff = (long)index - b;
         if (diff % a != 0) return false;
         return diff / a >= 0;
+    }
+
+    // Iterative substring search across an element's text (matching TextContent semantics, skipping
+    // template content) without allocating a combined string for single-text-node elements or direct hits.
+    private static bool ContainsText(Element element, string needle)
+    {
+        var first = element.FirstChild;
+        if (first is null) return false;
+        if (first is Text only && first.NextSibling is null)
+            return only.Data.Contains(needle, StringComparison.Ordinal);
+
+        string? firstNonEmpty = null;
+        System.Text.StringBuilder? sb = null;
+        Node? node = first;
+        while (node is not null)
+        {
+            if (node is Text { Data.Length: > 0 } text)
+            {
+                if (text.Data.Contains(needle, StringComparison.Ordinal)) return true;
+                if (firstNonEmpty is null)
+                {
+                    firstNonEmpty = text.Data;
+                }
+                else
+                {
+                    sb ??= new System.Text.StringBuilder(firstNonEmpty);
+                    sb.Append(text.Data);
+                }
+            }
+            else if (node is Element { IsTemplate: false } && node.FirstChild is { } child)
+            {
+                node = child;
+                continue;
+            }
+
+            while (node.NextSibling is null)
+            {
+                node = node.Parent!;
+                if (ReferenceEquals(node, element))
+                    return sb is not null && sb.ToString().Contains(needle, StringComparison.Ordinal);
+            }
+            node = node.NextSibling;
+        }
+        return sb is not null && sb.ToString().Contains(needle, StringComparison.Ordinal);
     }
 
     private static int GetElementIndex(Element element)

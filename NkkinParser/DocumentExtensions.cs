@@ -40,6 +40,20 @@ public static class DocumentExtensions
         }
     }
 
+    /// <summary>Returns the first element matching <paramref name="selector"/>, or <see langword="null"/>. Stops at the first match.</summary>
+    public static Element? QuerySelector(this Document doc, CompiledSelector selector, DocumentIndex? index = null)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return selector.QuerySelector(doc, index);
+    }
+
+    /// <summary>Returns all elements matching <paramref name="selector"/>, in document order.</summary>
+    public static ImmutableArray<Element> QuerySelectorAll(this Document doc, CompiledSelector selector, DocumentIndex? index = null)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return selector.QuerySelectorAll(doc, index);
+    }
+
     /// <summary>Returns the first descendant of <paramref name="element"/> matching <paramref name="selector"/> (never the element itself).</summary>
     public static Element? QuerySelector(this Element element, string selector) =>
         _cache.GetOrAdd(selector).QueryFirstDescendant(element);
@@ -47,4 +61,36 @@ public static class DocumentExtensions
     /// <summary>Returns all descendants of <paramref name="element"/> matching <paramref name="selector"/> (never the element itself).</summary>
     public static ImmutableArray<Element> QuerySelectorAll(this Element element, string selector) =>
         _cache.GetOrAdd(selector).QueryDescendants(element);
+
+    /// <summary>Returns the first descendant of <paramref name="element"/> matching <paramref name="selector"/> (never the element itself).</summary>
+    public static Element? QuerySelector(this Element element, CompiledSelector selector)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return selector.QueryFirstDescendant(element);
+    }
+
+    /// <summary>Returns all descendants of <paramref name="element"/> matching <paramref name="selector"/> (never the element itself).</summary>
+    public static ImmutableArray<Element> QuerySelectorAll(this Element element, CompiledSelector selector)
+    {
+        ArgumentNullException.ThrowIfNull(selector);
+        return selector.QueryDescendants(element);
+    }
+
+    /// <summary>True if <paramref name="element"/> matches <paramref name="selector"/> (inside it, <c>:scope</c> is this element).</summary>
+    public static bool Matches(this Element element, CompiledSelector selector)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        ArgumentNullException.ThrowIfNull(selector);
+        return selector.MatchesScoped(element, element);
+    }
+
+    /// <summary>Returns <paramref name="element"/> or its nearest ancestor matching <paramref name="selector"/>, or <see langword="null"/>.</summary>
+    public static Element? Closest(this Element element, CompiledSelector selector)
+    {
+        ArgumentNullException.ThrowIfNull(element);
+        ArgumentNullException.ThrowIfNull(selector);
+        for (Element? e = element; e != null; e = e.Parent as Element)
+            if (selector.MatchesScoped(e, element)) return e;
+        return null;
+    }
 }

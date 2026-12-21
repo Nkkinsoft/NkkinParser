@@ -79,7 +79,7 @@ internal ref struct ValueStringBuilder
         int newCapacity = Math.Max(_chars.Length + requiredAdditionalCapacity, _chars.Length * 2);
         char[] poolArray = ArrayPool<char>.Shared.Rent(newCapacity);
 
-        _chars.CopyTo(poolArray);
+        _chars.Slice(0, _pos).CopyTo(poolArray);
 
         char[]? toReturn = _arrayToReturnToPool;
         _chars = _arrayToReturnToPool = poolArray;

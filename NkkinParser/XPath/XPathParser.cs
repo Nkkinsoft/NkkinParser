@@ -14,9 +14,12 @@ internal readonly record struct XToken(XTok Kind, string Text, string Prefix, in
 /// <summary>Lexer and recursive-descent parser for XPath 1.0 (W3C REC-xpath-19991116).</summary>
 internal sealed class XPathParser
 {
+    private const int MaxRecursionDepth = 64;
+
     private readonly string _source;
     private readonly List<XToken> _tokens;
     private int _index;
+    private int _depth;
 
     private XPathParser(string source)
     {
@@ -38,6 +41,14 @@ internal sealed class XPathParser
     private XToken PeekAt(int offset) => _tokens[Math.Min(_index + offset, _tokens.Count - 1)];
     private XToken Next() => _tokens[_index++];
 
+    private void EnterRecursion()
+    {
+        if (++_depth > MaxRecursionDepth)
+            throw Error($"Expression exceeds maximum nesting depth of {MaxRecursionDepth}");
+    }
+
+    private void ExitRecursion() => _depth--;
+
     private XPathException Error(string message) =>
         new($"{message} at position {Peek.Position} in XPath expression \"{_source}\".");
 
@@ -51,9 +62,17 @@ internal sealed class XPathParser
 
     private XExpr ParseOr()
     {
-        var left = ParseAnd();
-        while (Peek.Kind == XTok.Or) { _index++; left = new XBinary(XOp.Or, left, ParseAnd()); }
-        return left;
+        EnterRecursion();
+        try
+        {
+            var left = ParseAnd();
+            while (Peek.Kind == XTok.Or) { _index++; left = new XBinary(XOp.Or, left, ParseAnd()); }
+            return left;
+        }
+        finally
+        {
+            ExitRecursion();
+        }
     }
 
     private XExpr ParseAnd()
@@ -109,10 +128,19 @@ internal sealed class XPathParser
 
     private XExpr ParseUnary()
     {
-        if (Peek.Kind != XTok.Minus) return ParseUnion();
-        _index++;
-        var operand = ParseUnary();
-        return operand is XNumber n ? new XNumber(-n.Value) : new XNegate(operand);
+        int negations = 0;
+        while (Peek.Kind == XTok.Minus)
+        {
+            _index++;
+            negations++;
+        }
+        var operand = ParseUnion();
+        if (negations == 0) return operand;
+        if (operand is XNumber n) return (negations & 1) == 1 ? new XNumber(-n.Value) : operand;
+        // Double negation coerces to number (like number(x)) in XPath 1.0, so keep at most 2 layers.
+        int layers = (negations & 1) == 1 ? 1 : 2;
+        for (int i = 0; i < layers; i++) operand = new XNegate(operand);
+        return operand;
     }
 
     private XExpr ParseUnion()
@@ -276,14 +304,16 @@ internal sealed class XPathParser
             case XTok.NodeType:
             {
                 Expect(XTok.LParen, "(");
-                if (token.Text == "processing-instruction" && Peek.Kind == XTok.Literal) _index++;
+                string piTarget = "";
+                if (token.Text == "processing-instruction" && Peek.Kind == XTok.Literal)
+                    piTarget = Next().Text;
                 Expect(XTok.RParen, ")");
                 return token.Text switch
                 {
                     "node" => XNodeTest.AnyNode,
                     "text" => new XNodeTest(XTestKind.Text),
                     "comment" => new XNodeTest(XTestKind.Comment),
-                    _ => new XNodeTest(XTestKind.ProcessingInstruction),
+                    _ => new XNodeTest(XTestKind.ProcessingInstruction, localName: piTarget),
                 };
             }
             default:

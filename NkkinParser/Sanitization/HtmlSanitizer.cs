@@ -109,6 +109,12 @@ public sealed class HtmlSanitizer
     /// <summary>Allow <c>data:image/(png|gif|jpeg|webp|avif)</c> URLs in <c>img src</c>. Off by default. SVG data URLs are never allowed.</summary>
     public bool AllowDataImages { get; set; }
 
+    /// <summary>Allow <c>data-*</c> attributes on allowed tags. Off by default.</summary>
+    public bool AllowDataAttributes { get; set; }
+
+    /// <summary>Allow <c>aria-*</c> attributes on allowed tags. Off by default.</summary>
+    public bool AllowAriaAttributes { get; set; }
+
     /// <summary>Add <c>rel="noopener noreferrer"</c> to links that open a new window (<c>target</c> other than <c>_self</c>/<c>_parent</c>/<c>_top</c>). On by default.</summary>
     public bool AddNoopenerToTargetLinks { get; set; } = true;
 
@@ -272,32 +278,61 @@ public sealed class HtmlSanitizer
 
     private void SanitizeAttributes(Element element)
     {
-        var attributes = element.Attributes;
-        if (attributes.Count == 0) return;
+        var attributes = element.ReadAttributes;
+        int count = attributes.Count;
+        if (count == 0) return;
 
         List<string>? remove = null;
         List<(string Name, string Value)>? replace = null;
-        foreach (var (name, value) in attributes)
+        for (int i = 0; i < count; i++)
         {
-            string? kept = CheckAttribute(element, name, value);
+            string name = attributes.GetNameAt(i);
+            if (!IsAttributeNameAllowed(name))
+            {
+                (remove ??= []).Add(name);
+                continue;
+            }
+
+            bool isStyle = name.Equals("style", StringComparison.OrdinalIgnoreCase);
+            bool isUri = !isStyle && UriAttributes.Contains(name);
+            if (!isStyle && !isUri) continue;
+
+            ReadOnlySpan<char> rawSpan = attributes.GetValueSpanAt(i);
+            string value = rawSpan.ToString();
+            string? kept = isStyle
+                ? SanitizeStyleValue(value)
+                : name.Equals("srcset", StringComparison.OrdinalIgnoreCase)
+                    ? SanitizeSrcset(element, value)
+                    : SanitizeUrl(element, name, value);
+
             if (kept is null) (remove ??= []).Add(name);
             else if (!ReferenceEquals(kept, value) && kept != value) (replace ??= []).Add((name, kept));
         }
 
-        if (remove is not null) foreach (var name in remove) attributes.Remove(name);
-        if (replace is not null) foreach (var (name, value) in replace) attributes.Set(name, value);
+        if (remove is not null) foreach (var name in remove) element.Attributes.Remove(name);
+        if (replace is not null) foreach (var (name, value) in replace) element.Attributes.Set(name, value);
 
-        if (AddNoopenerToTargetLinks && element.TagName is "a" or "area"
-            && attributes.TryGetValue("target", out var target) && OpensNewWindow(target))
+        if (AddNoopenerToTargetLinks && element.TagName is "a" or "area" or "form"
+            && attributes.TryGetSpan("target", out var target) && OpensNewWindow(target))
         {
-            attributes.Set("rel", MergeRel(attributes["rel"]));
+            element.Attributes.Set("rel", MergeRel(attributes["rel"]));
         }
     }
 
-    private static bool OpensNewWindow(string target)
+    private bool IsAttributeNameAllowed(string name)
     {
-        var t = target.AsSpan().Trim();
-        return !t.Equals("_self", StringComparison.OrdinalIgnoreCase)
+        if (name.Length >= 2 && (name[0] | 0x20) == 'o' && (name[1] | 0x20) == 'n') return false;
+        if (AllowedAttributes.Contains(name)) return true;
+        if (AllowDataAttributes && name.Length > 5 && name.StartsWith("data-", StringComparison.OrdinalIgnoreCase)) return true;
+        if (AllowAriaAttributes && name.Length > 5 && name.StartsWith("aria-", StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    private static bool OpensNewWindow(ReadOnlySpan<char> target)
+    {
+        var t = target.Trim();
+        return !t.IsEmpty
+            && !t.Equals("_self", StringComparison.OrdinalIgnoreCase)
             && !t.Equals("_parent", StringComparison.OrdinalIgnoreCase)
             && !t.Equals("_top", StringComparison.OrdinalIgnoreCase);
     }
@@ -310,38 +345,18 @@ public sealed class HtmlSanitizer
         return string.Join(' ', tokens);
     }
 
-    // Returns the value to keep, or null to drop the attribute.
-    private string? CheckAttribute(Element element, string name, string value)
+    private string? SanitizeStyleValue(string value)
     {
-        if (name.Length >= 2 && (name[0] | 0x20) == 'o' && (name[1] | 0x20) == 'n') return null;
-        if (!AllowedAttributes.Contains(name)) return null;
-
-        if (name.Equals("style", StringComparison.OrdinalIgnoreCase))
-        {
-            var css = SanitizeStyle(value);
-            return css.Length == 0 ? null : css;
-        }
-
-        if (name.Equals("srcset", StringComparison.OrdinalIgnoreCase) && UriAttributes.Contains(name))
-            return SanitizeSrcset(element, value);
-
-        if (UriAttributes.Contains(name))
-            return SanitizeUrl(element, name, value);
-
-        return value;
+        var css = SanitizeStyle(value);
+        return css.Length == 0 ? null : css;
     }
 
     private string? SanitizeSrcset(Element element, string value)
     {
-        var parts = value.Split(',');
-        var kept = new List<string>(parts.Length);
-        foreach (var part in parts)
+        var candidates = SrcsetParser.Parse(value);
+        var kept = new List<string>(candidates.Count);
+        foreach (var (url, descriptor) in candidates)
         {
-            var candidate = part.Trim();
-            if (candidate.Length == 0) continue;
-            int space = candidate.IndexOfAny([' ', '\t', '\n', '\r', '\f']);
-            string url = space < 0 ? candidate : candidate[..space];
-            string descriptor = space < 0 ? "" : candidate[space..].Trim();
             var safe = SanitizeUrl(element, "src", url);
             if (safe is null) return null; // one bad candidate drops the attribute
             kept.Add(descriptor.Length == 0 ? safe : safe + " " + descriptor);
@@ -357,6 +372,9 @@ public sealed class HtmlSanitizer
         string url = trimmed.ContainsAny('\t', '\n', '\r')
             ? trimmed.ToString().Replace("\t", "").Replace("\n", "").Replace("\r", "")
             : trimmed.ToString();
+
+        // Reject backslash protocol-relative URLs (e.g. \\evil.com) which browsers treat as network-path URLs.
+        if (url.StartsWith(@"\\", StringComparison.Ordinal)) return null;
 
         int colon = url.IndexOf(':');
         int delimiter = url.IndexOfAny(['/', '?', '#']);
@@ -446,25 +464,39 @@ public sealed class HtmlSanitizer
         if (value.Contains("/*", StringComparison.Ordinal)) return false;
         if (value.Contains("expression", StringComparison.OrdinalIgnoreCase)
             || value.Contains("javascript", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("vbscript", StringComparison.OrdinalIgnoreCase)
             || value.Contains("behavior", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("binding", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("url", StringComparison.OrdinalIgnoreCase)
-            || value.Contains("image", StringComparison.OrdinalIgnoreCase))
+            || value.Contains("binding", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        // Every function must be one of the harmless ones.
+        // Every function must be one of the harmless ones (blocks url(), image(), image-set(), var(), etc.)
+        // while allowing nested grouping parens inside allowed functions like calc((100% - 20px) / 2).
+        int parenDepth = 0;
         for (int i = 0; i < value.Length; i++)
         {
-            if (value[i] != '(') continue;
-            int j = i;
-            while (j > 0 && (char.IsAsciiLetterOrDigit(value[j - 1]) || value[j - 1] == '-')) j--;
-            if (!CssFunctions.Contains(value[j..i])) return false;
-        }
-
-        foreach (char c in value)
-        {
+            char c = value[i];
             if (c < 0x20 || c == 0x7F) return false;
+
+            if (c == '(')
+            {
+                int j = i;
+                while (j > 0 && (char.IsAsciiLetterOrDigit(value[j - 1]) || value[j - 1] == '-')) j--;
+                if (j < i)
+                {
+                    if (!CssFunctions.Contains(value[j..i])) return false;
+                }
+                else if (parenDepth == 0)
+                {
+                    return false;
+                }
+                parenDepth++;
+            }
+            else if (c == ')')
+            {
+                if (parenDepth == 0) return false;
+                parenDepth--;
+            }
         }
-        return true;
+        return parenDepth == 0;
     }
 }

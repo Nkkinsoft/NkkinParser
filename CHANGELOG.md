@@ -2,6 +2,32 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## 4.2.0
+
+Adds to the 4.1.0 API without breaking changes, hardens parser/selector/XPath/sanitizer/loader edge cases, and reduces allocations across indexing, selectors, XPath, extraction, and streaming.
+
+### Added
+
+- **Pre-compiled selector overloads**: `QuerySelector`, `QuerySelectorAll`, `Matches`, and `Closest` on `Document` and `Element` now accept a `CompiledSelector` directly to skip selector cache lookups in tight loops.
+- **Sanitizer `data-*` and `aria-*` allow toggles**: `HtmlSanitizer.AllowDataAttributes` and `HtmlSanitizer.AllowAriaAttributes`.
+- **Loader timeout and redirect control**: `HtmlLoadOptions.Timeout` and `HtmlLoadOptions.AllowAutoRedirect`.
+- **UTF-8 byte-span streaming queries**: `HtmlStreamQuery` adds `ReadOnlySpan<byte>` overloads for `QuerySelectorAll`, `QuerySelector`, `Count`, `SelectAttributeValues`, `QueryValues`, `QueryValue`, and `ForEach` (auto-detecting encoding).
+- **`Document.IsQuirksMode`**: exposes whether the parsed document is in quirks mode and propagates it into `Element.InnerHtml` and `InsertAdjacentHtml`.
+
+### Changed
+
+- **Faster indexed selector lists and class indexing**: `DocumentIndex` builds with `GetAlternateLookup<ReadOnlySpan<char>>()` (zero string allocations for seen classes) and records pre-order ranks so multi-branch indexed queries sort in O(k log k) with an O(1) single-hit fast path and rarest-class candidate selection.
+- **Faster XPath NodeSet comparisons**: relational `<`, `<=`, `>`, `>=` comparisons between node-sets now run in O(N + M) via min/max bounds instead of O(N × M).
+- **Shared CLOCK cache & short-circuit value queries**: `XPathExpression` and `QueryValueExtensions` share a bounded CLOCK-eviction cache; `QueryValue` on both the DOM and `HtmlStreamQuery` stops at the first match.
+- **Lower-allocation parsing and extraction**: BOM stripping skips preamble bytes before decoding (no double full-document string copy); `DoctypeIsFullQuirks` runs without allocating an `HtmlParser`/`ArenaAllocator`/`Document`; foreign attribute adjustment, sanitizer attribute walks, form encoding, and article hidden-style checks avoid intermediate allocations.
+
+### Fixed
+
+- **Parser, tokenizer & encoding**: removed unpinned `Unsafe.AsPointer` SIMD load in `HtmlEntityDecoder`; fixed `EncodingDetector` out-of-range slice when `<meta>` sits past the midpoint of the prescan window and skipped HTML comments during prescan; fixed `<!--!>` / `<!---!>` premature comment termination and leading-`=` attribute names in `HtmlTokenizer`; decoded RCDATA (`<title>`, `<textarea>`) entities in `NkkinPullParser`; guarded `StringInterner` capacity overflow and `ArenaAllocator.AllocateManaged` after disposal.
+- **DOM, serializer & plain text**: fixed closing tags on foreign elements with HTML void names (e.g. `<svg><link>x</link></svg>`) and leading `\r`/`\r\n` round-tripping on `<pre>`/`<textarea>`/`<listing>`; skipped non-HTML `<script>`/`<style>` in `ToPlainText()`; required an element parent for `InsertAdjacentText`.
+- **Selectors & XPath**: eliminated unbounded `stackalloc` in `:nth-*` parsing and added a 64-level nesting limit; fixed invalid `:nth-*` formulas (`2n+abc`), empty `:not()`, multiple `#id#id2`, escaped characters in quoted attribute values, empty `[a^=""]`/`[a$=""]`/`[a*=""]`, `int.MinValue % -1` overflow, and disabled `<input type="range">` matching `:in-range`; implemented XPath `processing-instruction()` matching, fixed `normalize-space()` tab/newline handling, fixed nested `<template>` traversal, and added a 64-level recursion guard in `XPathParser`.
+- **Sanitizer, loader, extraction, Markdown & streaming**: added WHATWG `srcset` parsing (preserving commas inside `data:` and CDN URLs); blocked backslash protocol-relative URLs (`\\evil.com`), fixed `target=""` and `<form target>` tabnabbing hardening, and allowed nested `calc(...)` / quoted font names in safe CSS values; disabled shared static `HttpClient` cookies and tightened Cloudflare detection in `HtmlLoader`; fixed `rowspan="0"` quadratic blowup in `HtmlTable`, single-choice `<select>` / non-submit button handling in `HtmlForm`, `http-equiv="content-type"` parsing in `PageMetadata`, nested `<a>` card-link corruption in `MarkdownConverter`, and `<head>` attribute preservation / `:dir()` & `:default` rejection in `HtmlStreamQuery`.
+
 ## 4.1.0
 
 Adds to the 4.0.0 API without changing it; the default output of every existing method is unchanged except for the two escaping fixes below.

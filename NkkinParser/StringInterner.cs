@@ -28,6 +28,9 @@ public sealed class StringInterner
     public StringInterner(ArenaAllocator arena, int capacity = 256)
     {
         _ = arena;
+        const int MaxCapacity = 1 << 30;
+        if (capacity > MaxCapacity)
+            throw new ArgumentOutOfRangeException(nameof(capacity), $"Capacity cannot exceed {MaxCapacity}.");
         int size = 16;
         while (size < capacity) size <<= 1;
         _entries = new Entry[size];

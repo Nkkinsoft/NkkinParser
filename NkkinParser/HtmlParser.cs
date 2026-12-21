@@ -62,8 +62,11 @@ public sealed partial class HtmlParser : IDisposable
     public HtmlParser(ReadOnlySpan<byte> data, Encoding? transportEncoding, bool enableNodePooling = false)
     {
         DetectedEncoding = EncodingDetector.Detect(data, transportEncoding);
+        ReadOnlySpan<byte> preamble = DetectedEncoding.Preamble;
+        if (!preamble.IsEmpty && data.StartsWith(preamble))
+            data = data.Slice(preamble.Length);
         var input = DetectedEncoding.GetString(data);
-        if (input.Length > 0 && input[0] == '﻿') input = input.Substring(1);
+        if (input.Length > 0 && input[0] == '\uFEFF') input = input.Substring(1);
         _input = input;
         _arena = new ArenaAllocator(enablePooling: enableNodePooling);
         _interner = new StringInterner(_arena);
@@ -108,6 +111,7 @@ public sealed partial class HtmlParser : IDisposable
 
         _mode = Mode.Initial;
         Run();
+        _document.IsQuirksMode = _quirks == Quirks.Full;
         if (_hasEdgeSpace) TrimBlockEdgeWhitespace(_document);
         if (_sawSelectedContent) FillSelectedContent(_document);
         return _document;
@@ -486,7 +490,7 @@ public sealed partial class HtmlParser : IDisposable
     {
         if (_mode != Mode.Initial) return; // a DOCTYPE anywhere else is a parse error and is ignored
 
-        ReadDoctype(raw, out var name, out var publicId, out var systemId, out bool forceQuirks);
+        ReadDoctype(raw, _interner, out var name, out var publicId, out var systemId, out bool forceQuirks);
         var doctype = _arena.AllocateManaged<Doctype>();
         doctype.Name = name;
         doctype.PublicId = publicId ?? string.Empty;
@@ -501,14 +505,13 @@ public sealed partial class HtmlParser : IDisposable
     // token (its text from "<!DOCTYPE" up to the first '>') puts the document in full quirks mode.
     internal static bool DoctypeIsFullQuirks(ReadOnlySpan<char> raw)
     {
-        using var parser = new HtmlParser(string.Empty);
-        parser.ReadDoctype(raw, out var name, out var publicId, out var systemId, out bool forceQuirks);
+        ReadDoctype(raw, interner: null, out var name, out var publicId, out var systemId, out bool forceQuirks);
         return QuirksFor(name, publicId, systemId, forceQuirks) == Quirks.Full;
     }
 
     // The DOCTYPE states of the tokenizer, run over the token's text ("<!DOCTYPE" up to the first '>').
     // Identifiers are null when missing.
-    private void ReadDoctype(ReadOnlySpan<char> raw, out string name, out string? publicId, out string? systemId, out bool forceQuirks)
+    private static void ReadDoctype(ReadOnlySpan<char> raw, StringInterner? interner, out string name, out string? publicId, out string? systemId, out bool forceQuirks)
     {
         name = string.Empty;
         publicId = null;
@@ -522,9 +525,22 @@ public sealed partial class HtmlParser : IDisposable
         int start = i;
         while (i < s.Length && !HtmlUtils.IsHtmlSpace(s[i])) i++;
         var rawName = s.Slice(start, i - start);
-        name = rawName.IndexOf('\0') >= 0
-            ? _interner.InternLowercase(rawName.ToString().Replace('\0', '�').AsSpan())
-            : _interner.InternLowercase(rawName);
+        if (interner is not null)
+        {
+            name = rawName.IndexOf('\0') >= 0
+                ? interner.InternLowercase(rawName.ToString().Replace('\0', '\uFFFD').AsSpan())
+                : interner.InternLowercase(rawName);
+        }
+        else if (rawName.Equals("html", StringComparison.OrdinalIgnoreCase))
+        {
+            name = "html";
+        }
+        else
+        {
+            name = rawName.IndexOf('\0') >= 0
+                ? rawName.ToString().Replace('\0', '\uFFFD').ToLowerInvariant()
+                : rawName.ToString().ToLowerInvariant();
+        }
 
         i = SkipSpace(s, i);
         if (i == s.Length) return;

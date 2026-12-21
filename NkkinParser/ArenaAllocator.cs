@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -113,6 +113,9 @@ public sealed unsafe class ArenaAllocator : IDisposable
         if (typeof(T) == typeof(Element)) return Unsafe.As<T>(new Element());
         if (typeof(T) == typeof(Text)) return Unsafe.As<T>(new Text());
         if (typeof(T) == typeof(Comment)) return Unsafe.As<T>(new Comment());
+        if (typeof(T) == typeof(Document)) return Unsafe.As<T>(new Document());
+        if (typeof(T) == typeof(Doctype)) return Unsafe.As<T>(new Doctype());
+        if (typeof(T) == typeof(ProcessingInstruction)) return Unsafe.As<T>(new ProcessingInstruction());
         return new T();
     }
 
@@ -120,6 +123,7 @@ public sealed unsafe class ArenaAllocator : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T AllocateManaged<T>() where T : class, new()
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         if (!_pooling) return Create<T>();
 
         if (_currentManagedSlab == null || _managedOffset >= _currentManagedSlab.Length)
