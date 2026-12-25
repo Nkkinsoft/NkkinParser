@@ -36,7 +36,7 @@ body:
     id: version
     attributes:
       label: NkkinParser version
-      placeholder: "4.1.0"
+      placeholder: "4.2.1"
     validations:
       required: true
   - type: input

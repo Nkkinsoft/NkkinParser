@@ -2,7 +2,9 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
-## Unreleased
+## 4.2.1
+
+Fixes and speed-ups on top of 4.2.0, with no API changes.
 
 ### Fixed
 
