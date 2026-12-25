@@ -183,13 +183,14 @@ public sealed class CssSelectorParser
             }
 
             var length = i - start;
-            if (length <= 0) return null;
+            if (length <= 0 || inBrackets || parenDepth != 0 || inQuote != '\0') return null;
 
             var compoundSpan = selector.Slice(start, length).Trim();
             var compound = ParseCompound(compoundSpan, nestingDepth);
+            if (compound is null) return null;
 
             // Build linked list: rightmost is the root
-            current = new Selector(compound, combinator, current);
+            current = new Selector(compound.Value, combinator, current);
 
             while (i < selector.Length && char.IsWhiteSpace(selector[i])) i++;
         }
@@ -197,7 +198,7 @@ public sealed class CssSelectorParser
         return current;
     }
 
-    private static CompoundSelector ParseCompound(ReadOnlySpan<char> span, int nestingDepth)
+    private static CompoundSelector? ParseCompound(ReadOnlySpan<char> span, int nestingDepth)
     {
         string tagName = string.Empty;
         string id = string.Empty;
@@ -223,6 +224,7 @@ public sealed class CssSelectorParser
             {
                 i++;
                 string nextId = ReadIdentifier(span, ref i);
+                if (nextId.Length == 0) return null;
                 if (id.Length == 0)
                     id = nextId;
                 else if (!string.Equals(id, nextId, StringComparison.Ordinal))
@@ -231,7 +233,9 @@ public sealed class CssSelectorParser
             else if (c == '.')
             {
                 i++;
-                classes.Add(ReadIdentifier(span, ref i));
+                string nextClass = ReadIdentifier(span, ref i);
+                if (nextClass.Length == 0) return null;
+                classes.Add(nextClass);
             }
             else if (c == '[')
             {
@@ -240,7 +244,8 @@ public sealed class CssSelectorParser
                 while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
 
                 int nameStart = i;
-                while (i < span.Length && !char.IsWhiteSpace(span[i]) && span[i] != '=' && span[i] != ']' && span[i] != '*' && span[i] != '^' && span[i] != '$' && span[i] != '~' && span[i] != '|') i++;
+                while (i < span.Length && !char.IsWhiteSpace(span[i]) && span[i] != '=' && span[i] != ']' && span[i] != '*' && span[i] != '^' && span[i] != '$' && span[i] != '~' && span[i] != '|' && span[i] != '!') i++;
+                if (i == nameStart) return null;
                 string attrName = span.Slice(nameStart, i - nameStart).ToString();
 
                 while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
@@ -264,9 +269,9 @@ public sealed class CssSelectorParser
                         else if (c1 == '*' && c2 == '=') { op = AttributeOperator.Substring; i += 2; }
                         else if (c1 == '!' && c2 == '=') { op = AttributeOperator.NotEquals; i += 2; }
                         else if (c1 == '|' && c2 == '=') { op = AttributeOperator.DashMatch; i += 2; }
-                        else { i++; } // Skip unknown op char
+                        else return null; // invalid operator
                     }
-                    else { i++; }
+                    else return null;
 
                     while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
 
@@ -279,30 +284,33 @@ public sealed class CssSelectorParser
                     {
                         int valStart = i;
                         while (i < span.Length && span[i] != ']' && !char.IsWhiteSpace(span[i])) i++;
+                        if (valStart == i) return null; // an empty value must be quoted
                         val = span.Slice(valStart, i - valStart).ToString();
                     }
 
                     // Optional case-insensitivity flag: [attr=value i] or [attr=value I]
                     while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
                     bool caseInsensitive = false;
-                    if (i < span.Length && (span[i] == 'i' || span[i] == 'I') &&
+                    if (i < span.Length && (span[i] is 'i' or 'I' or 's' or 'S') &&
                         (i + 1 >= span.Length || char.IsWhiteSpace(span[i + 1]) || span[i + 1] == ']'))
                     {
-                        caseInsensitive = true;
+                        caseInsensitive = span[i] is 'i' or 'I';
                         i++;
+                        while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
                     }
 
+                    if (i >= span.Length || span[i] != ']') return null;
                     attributes.Add(new AttributeFilter(attrName, val, op, caseInsensitive));
-
-                    while (i < span.Length && span[i] != ']') i++;
-                    if (i < span.Length) i++; // Skip ]
+                    i++; // Skip ]
                 }
+                else return null;
             }
             else if (c == ':')
             {
                 i++;
                 int start = i;
                 while (i < span.Length && (char.IsLetterOrDigit(span[i]) || span[i] == '-')) i++;
+                if (i == start) return null;
                 string name = span.Slice(start, i - start).ToString().ToLowerInvariant();
 
                 if (i < span.Length && span[i] == '(')
@@ -326,7 +334,7 @@ public sealed class CssSelectorParser
                         else if (a == ')') depth--;
                         if (depth > 0) i++;
                     }
-                    if (i > span.Length) i = span.Length;
+                    if (depth != 0 || i >= span.Length) return null;
                     string arg = span.Slice(argStart, i - argStart).ToString().Trim();
                     if (i < span.Length) i++; // Skip ')'
 
@@ -439,7 +447,8 @@ public sealed class CssSelectorParser
             }
             else
             {
-                i++;
+                // Never silently discard an invalid token and match the valid prefix.
+                return null;
             }
         }
 

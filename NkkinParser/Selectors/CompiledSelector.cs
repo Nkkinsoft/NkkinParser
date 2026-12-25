@@ -12,6 +12,7 @@ namespace NkkinParser.Selectors;
 public sealed class CompiledSelector
 {
     private readonly Selector[] _roots;
+    private readonly bool _cachePositions;
     // The subject (rightmost) tag of each branch, or null when the branch accepts any tag: checked
     // before a branch is tried, so a list such as "h1, h2, h3" costs a few string compares per element.
     private readonly string?[] _subjectTags;
@@ -28,9 +29,28 @@ public sealed class CompiledSelector
     internal CompiledSelector(Selector[] roots)
     {
         _roots = roots;
+        _cachePositions = UsesSiblingPositions(roots);
         _subjectTags = new string?[roots.Length];
         for (int i = 0; i < roots.Length; i++)
             _subjectTags[i] = roots[i].Compound.TagName is { Length: > 0 } tag && tag != "*" ? tag : null;
+    }
+
+    private static bool UsesSiblingPositions(Selector[] roots)
+    {
+        foreach (var root in roots)
+        {
+            for (Selector? branch = root; branch is not null; branch = branch.Next)
+            {
+                foreach (var pc in branch.Compound.PseudoClasses)
+                {
+                    if (pc.Type is PseudoClassType.NthOfType or PseudoClassType.NthLastOfType ||
+                        ((pc.Type is PseudoClassType.NthChild or PseudoClassType.NthLastChild) && pc.InnerSelectors is null))
+                        return true;
+                    if (pc.InnerSelectors is { } children && UsesSiblingPositions(children)) return true;
+                }
+            }
+        }
+        return false;
     }
 
     /// <summary>Returns every matching element in document order.</summary>
@@ -65,13 +85,15 @@ public sealed class CompiledSelector
         if (index is not null && !ReferenceEquals(index.IndexedDocument, root.OwnerDocument))
             index = null;
 
-        if (index is null) return WalkAll(root, exclude, results, firstOnly);
+        // The cursor belongs to this query, not to the globally reusable CompiledSelector.
+        MatchContext? context = _cachePositions ? new MatchContext() : null;
+        if (index is null) return WalkAll(root, exclude, results, firstOnly, context);
 
         if (_roots.Length == 1)
         {
             foreach (var element in GetCandidates(_roots[0], index))
             {
-                if (ReferenceEquals(element, exclude) || !MatchesInternal(element, _roots[0], scope: null)) continue;
+                if (ReferenceEquals(element, exclude) || !MatchesInternal(element, _roots[0], scope: null, context: context)) continue;
                 if (firstOnly) return element;
                 results!.Add(element);
             }
@@ -84,14 +106,14 @@ public sealed class CompiledSelector
         // single document-order walk is cheaper than a de-dupe set plus sorting.
         long candidates = 0;
         foreach (var branch in _roots) candidates += EstimateCandidates(branch, index);
-        if (candidates > index.ElementCount / 4) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly);
+        if (candidates > index.ElementCount / 4) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
 
         var seen = new HashSet<Element>();
         foreach (var branch in _roots)
         {
             foreach (var element in GetCandidates(branch, index))
             {
-                if (!ReferenceEquals(element, exclude) && MatchesInternal(element, branch, scope: null))
+                if (!ReferenceEquals(element, exclude) && MatchesInternal(element, branch, scope: null, context: context))
                     seen.Add(element);
             }
         }
@@ -128,12 +150,12 @@ public sealed class CompiledSelector
 
     // One document-order walk testing every branch: no candidate lists, no de-dupe set, and no
     // traversal stack (it follows parent/sibling links), so wide documents cost nothing extra.
-    private Element? WalkAll(Element root, Element? exclude, ImmutableArray<Element>.Builder? results, bool firstOnly)
+    private Element? WalkAll(Element root, Element? exclude, ImmutableArray<Element>.Builder? results, bool firstOnly, MatchContext? context)
     {
         Element? node = root;
         while (node != null)
         {
-            if (!ReferenceEquals(node, exclude) && MatchesAny(node, exclude))
+            if (!ReferenceEquals(node, exclude) && MatchesAny(node, exclude, context))
             {
                 if (firstOnly) return node;
                 results!.Add(node);
@@ -221,7 +243,7 @@ public sealed class CompiledSelector
 
     // Element queries bind :scope to the element they run on (exclude is that element); document
     // queries leave it null, where :scope means the root element.
-    private bool MatchesAny(Element element, Element? scope)
+    private bool MatchesAny(Element element, Element? scope, MatchContext? context = null)
     {
         var roots = _roots;
         var tags = _subjectTags;
@@ -229,7 +251,7 @@ public sealed class CompiledSelector
         for (int i = 0; i < roots.Length; i++)
         {
             if (tags[i] is { } tag && !SameTag(tagName, tag)) continue;
-            if (MatchesInternal(element, roots[i], scope, skipTagCheck: true)) return true;
+            if (MatchesInternal(element, roots[i], scope, skipTagCheck: true, context: context)) return true;
         }
         return false;
     }
@@ -240,52 +262,52 @@ public sealed class CompiledSelector
     private static bool SameTag(string a, string b) =>
         a.Length == b.Length && (ReferenceEquals(a, b) || string.Equals(a, b, StringComparison.OrdinalIgnoreCase));
 
-    private static bool MatchesInternal(Element element, Selector selector, Element? scope, bool skipTagCheck = false)
+    private static bool MatchesInternal(Element element, Selector selector, Element? scope, bool skipTagCheck = false, MatchContext? context = null)
     {
-        if (!MatchesCompound(element, selector.Compound, scope, skipTagCheck)) return false;
+        if (!MatchesCompound(element, selector.Compound, scope, skipTagCheck, context)) return false;
 
         if (selector.Next == null) return true;
 
         return selector.Combinator switch
         {
-            Combinator.Descendant => MatchDescendant(element, selector.Next, scope),
-            Combinator.Child => element.Parent is Element p && MatchesInternal(p, selector.Next, scope),
-            Combinator.NextSibling => MatchNextSibling(element, selector.Next, scope),
-            Combinator.SubsequentSibling => MatchSubsequentSibling(element, selector.Next, scope),
+            Combinator.Descendant => MatchDescendant(element, selector.Next, scope, context),
+            Combinator.Child => element.Parent is Element p && MatchesInternal(p, selector.Next, scope, context: context),
+            Combinator.NextSibling => MatchNextSibling(element, selector.Next, scope, context),
+            Combinator.SubsequentSibling => MatchSubsequentSibling(element, selector.Next, scope, context),
             _ => false
         };
     }
 
-    private static bool MatchDescendant(Element element, Selector next, Element? scope)
+    private static bool MatchDescendant(Element element, Selector next, Element? scope, MatchContext? context)
     {
         var parent = element.Parent as Element;
         while (parent != null)
         {
-            if (MatchesInternal(parent, next, scope)) return true;
+            if (MatchesInternal(parent, next, scope, context: context)) return true;
             parent = parent.Parent as Element;
         }
         return false;
     }
 
-    private static bool MatchNextSibling(Element element, Selector next, Element? scope)
+    private static bool MatchNextSibling(Element element, Selector next, Element? scope, MatchContext? context)
     {
         for (var sib = element.PreviousSibling; sib != null; sib = sib.PreviousSibling)
         {
-            if (sib is Element e) return MatchesInternal(e, next, scope);
+            if (sib is Element e) return MatchesInternal(e, next, scope, context: context);
         }
         return false;
     }
 
-    private static bool MatchSubsequentSibling(Element element, Selector next, Element? scope)
+    private static bool MatchSubsequentSibling(Element element, Selector next, Element? scope, MatchContext? context)
     {
         for (var sib = element.PreviousSibling; sib != null; sib = sib.PreviousSibling)
         {
-            if (sib is Element e && MatchesInternal(e, next, scope)) return true;
+            if (sib is Element e && MatchesInternal(e, next, scope, context: context)) return true;
         }
         return false;
     }
 
-    private static bool MatchesCompound(Element element, CompoundSelector compound, Element? scope, bool skipTagCheck = false)
+    private static bool MatchesCompound(Element element, CompoundSelector compound, Element? scope, bool skipTagCheck, MatchContext? context)
     {
         if (!skipTagCheck && !string.IsNullOrEmpty(compound.TagName) && compound.TagName != "*" && !SameTag(element.TagName, compound.TagName))
             return false;
@@ -360,10 +382,10 @@ public sealed class CompiledSelector
                 case PseudoClassType.NthChild:
                     if (pc.InnerSelectors is { } ofChild)
                     {
-                        if (!MatchesList(element, ofChild, scope) ||
-                            !MatchesNthFormula(GetFilteredIndex(element, ofChild, scope, fromEnd: false), pc.NthA, pc.NthB)) return false;
+                        if (!MatchesList(element, ofChild, scope, context) ||
+                            !MatchesNthFormula(GetFilteredIndex(element, ofChild, scope, fromEnd: false, context), pc.NthA, pc.NthB)) return false;
                     }
-                    else if (!MatchesNthFormula(GetElementIndex(element), pc.NthA, pc.NthB)) return false;
+                    else if (!MatchesNthFormula(context?.GetPosition(element, null, fromEnd: false) ?? GetElementIndex(element), pc.NthA, pc.NthB)) return false;
                     break;
 
                 case PseudoClassType.FirstOfType:
@@ -379,20 +401,20 @@ public sealed class CompiledSelector
                     break;
 
                 case PseudoClassType.NthOfType:
-                    if (!MatchesNthFormula(GetElementIndexOfType(element), pc.NthA, pc.NthB)) return false;
+                    if (!MatchesNthFormula(context?.GetPosition(element, element.TagName, fromEnd: false) ?? GetElementIndexOfType(element), pc.NthA, pc.NthB)) return false;
                     break;
 
                 case PseudoClassType.NthLastChild:
                     if (pc.InnerSelectors is { } ofLast)
                     {
-                        if (!MatchesList(element, ofLast, scope) ||
-                            !MatchesNthFormula(GetFilteredIndex(element, ofLast, scope, fromEnd: true), pc.NthA, pc.NthB)) return false;
+                        if (!MatchesList(element, ofLast, scope, context) ||
+                            !MatchesNthFormula(GetFilteredIndex(element, ofLast, scope, fromEnd: true, context), pc.NthA, pc.NthB)) return false;
                     }
-                    else if (!MatchesNthFormula(GetElementIndexFromEnd(element), pc.NthA, pc.NthB)) return false;
+                    else if (!MatchesNthFormula(context?.GetPosition(element, null, fromEnd: true) ?? GetElementIndexFromEnd(element), pc.NthA, pc.NthB)) return false;
                     break;
 
                 case PseudoClassType.NthLastOfType:
-                    if (!MatchesNthFormula(GetElementIndexOfTypeFromEnd(element), pc.NthA, pc.NthB)) return false;
+                    if (!MatchesNthFormula(context?.GetPosition(element, element.TagName, fromEnd: true) ?? GetElementIndexOfTypeFromEnd(element), pc.NthA, pc.NthB)) return false;
                     break;
 
                 case PseudoClassType.Empty:
@@ -406,16 +428,16 @@ public sealed class CompiledSelector
                     break;
 
                 case PseudoClassType.Not:
-                    if (pc.InnerSelectors is { } inner && MatchesList(element, inner, scope)) return false;
+                    if (pc.InnerSelectors is { } inner && MatchesList(element, inner, scope, context)) return false;
                     break;
 
                 case PseudoClassType.Is:
                 case PseudoClassType.Where:
-                    if (pc.InnerSelectors is not { } any || !MatchesList(element, any, scope)) return false;
+                    if (pc.InnerSelectors is not { } any || !MatchesList(element, any, scope, context)) return false;
                     break;
 
                 case PseudoClassType.Has:
-                    if (pc.InnerSelectors is not { Length: > 0 } relative || !HasRelative(element, relative)) return false;
+                    if (pc.InnerSelectors is not { Length: > 0 } relative || !HasRelative(element, relative, context)) return false;
                     break;
 
                 case PseudoClassType.Scope:
@@ -504,17 +526,17 @@ public sealed class CompiledSelector
         return true;
     }
 
-    private static bool MatchesList(Element element, Selector[] list, Element? scope)
+    private static bool MatchesList(Element element, Selector[] list, Element? scope, MatchContext? context)
     {
         foreach (var branch in list)
-            if (MatchesInternal(element, branch, scope)) return true;
+            if (MatchesInternal(element, branch, scope, context: context)) return true;
         return false;
     }
 
     // :has(): each branch is ":scope <combinator> ...", so a candidate must match it with :scope
     // bound to `element`. Descendant/child branches can only be satisfied inside the element;
     // sibling branches by a later sibling or something inside one.
-    private static bool HasRelative(Element element, Selector[] branches)
+    private static bool HasRelative(Element element, Selector[] branches, MatchContext? context)
     {
         // A branch with one step after :scope (":scope > a", ":scope + a", ":scope ~ a") can only match
         // a child or a following sibling itself, so it is checked there without walking any subtree.
@@ -533,14 +555,14 @@ public sealed class CompiledSelector
                 case Combinator.Child:
                     if (element.IsTemplate) break;
                     for (var child = element.FirstChild; child != null; child = child.NextSibling)
-                        if (child is Element c && MatchesInternal(c, branch, element)) return true;
+                        if (child is Element c && MatchesInternal(c, branch, element, context: context)) return true;
                     break;
                 case Combinator.NextSibling:
-                    if (NextElementSibling(element) is { } next && MatchesInternal(next, branch, element)) return true;
+                    if (NextElementSibling(element) is { } next && MatchesInternal(next, branch, element, context: context)) return true;
                     break;
                 default:
                     for (var sib = element.NextSibling; sib != null; sib = sib.NextSibling)
-                        if (sib is Element e && MatchesInternal(e, branch, element)) return true;
+                        if (sib is Element e && MatchesInternal(e, branch, element, context: context)) return true;
                     break;
             }
         }
@@ -559,14 +581,14 @@ public sealed class CompiledSelector
             else needDescendants = true;
         }
 
-        if (needDescendants && element.FirstChild is not null && !element.IsTemplate && SearchSubtree(element, element, deep, includeRoot: false))
+        if (needDescendants && element.FirstChild is not null && !element.IsTemplate && SearchSubtree(element, element, deep, includeRoot: false, context))
             return true;
 
         if (needSiblings)
         {
             for (var sib = element.NextSibling; sib != null; sib = sib.NextSibling)
             {
-                if (sib is Element e && SearchSubtree(e, element, deep, includeRoot: true)) return true;
+                if (sib is Element e && SearchSubtree(e, element, deep, includeRoot: true, context)) return true;
             }
         }
         return false;
@@ -576,13 +598,13 @@ public sealed class CompiledSelector
         branch.Next is { Next: null } && branch.Combinator is Combinator.Child or Combinator.NextSibling or Combinator.SubsequentSibling;
 
     // Iterative pre-order walk of root's subtree (template content is inert).
-    private static bool SearchSubtree(Element root, Element scope, Selector[] branches, bool includeRoot)
+    private static bool SearchSubtree(Element root, Element scope, Selector[] branches, bool includeRoot, MatchContext? context)
     {
         Element? node = includeRoot ? root : FirstElementChild(root);
         if (node is null) return false;
         while (node != null)
         {
-            if (MatchesList(node, branches, scope)) return true;
+            if (MatchesList(node, branches, scope, context)) return true;
 
             var next = node.IsTemplate ? null : FirstElementChild(node);
             while (next == null && node != null && !ReferenceEquals(node, root))
@@ -599,13 +621,98 @@ public sealed class CompiledSelector
         return false;
     }
 
+    private sealed class MatchContext
+    {
+        private const int MaxSavedCursors = 256;
+        private Node? _parent;
+        private string? _tag;
+        private SiblingCursor _cursor;
+        private Dictionary<(Node Parent, string? Tag), SiblingCursor>? _saved;
+
+        public int GetPosition(Element element, string? tag, bool fromEnd)
+        {
+            if (element.Parent is not { } parent || parent.FirstChild == parent.LastChild)
+                return 1;
+
+            if (!ReferenceEquals(parent, _parent) || !string.Equals(tag, _tag, StringComparison.Ordinal))
+            {
+                if (_parent is not null)
+                {
+                    _saved ??= new();
+                    if (_saved.Count >= MaxSavedCursors) _saved.Clear();
+                    _saved[(_parent, _tag)] = _cursor;
+                }
+                _parent = parent;
+                _tag = tag;
+                _cursor = _saved is not null && _saved.TryGetValue((parent, tag), out var saved)
+                    ? saved : default;
+            }
+
+            return _cursor.GetPosition(element, tag, fromEnd);
+        }
+    }
+
+    private struct SiblingCursor
+    {
+        private Element? _previous;
+        private int _position;
+        private int _total; // 0 until a reverse ordinal is requested
+
+        public int GetPosition(Element element, string? tag, bool fromEnd)
+        {
+            if (_previous is null)
+            {
+                _position = 1;
+                for (var sibling = element.PreviousSibling; sibling is not null; sibling = sibling.PreviousSibling)
+                    if (Counts(sibling, tag)) _position++;
+            }
+            else if (!ReferenceEquals(_previous, element))
+            {
+                // Match order is usually forward, but combinators and nested :has/:is matches can
+                // visit an earlier sibling too. Search in both directions, counting only elements
+                // (or elements of the requested tag), since either direction can be the short one.
+                var before = _previous.PreviousSibling;
+                var after = _previous.NextSibling;
+                int reverse = _position, forward = _position;
+                while (before is not null || after is not null)
+                {
+                    if (after is not null)
+                    {
+                        if (Counts(after, tag)) forward++;
+                        if (ReferenceEquals(after, element)) { _position = forward; break; }
+                        after = after.NextSibling;
+                    }
+                    if (before is not null)
+                    {
+                        if (Counts(before, tag)) reverse--;
+                        if (ReferenceEquals(before, element)) { _position = reverse; break; }
+                        before = before.PreviousSibling;
+                    }
+                }
+            }
+            _previous = element;
+
+            if (!fromEnd) return _position;
+            if (_total == 0)
+            {
+                _total = _position;
+                for (var sibling = element.NextSibling; sibling is not null; sibling = sibling.NextSibling)
+                    if (Counts(sibling, tag)) _total++;
+            }
+            return _total - _position + 1;
+        }
+
+        private static bool Counts(Node node, string? tag) =>
+            node is Element e && (tag is null || SameTag(e.TagName, tag));
+    }
+
     // 1-based position of element among its siblings that match `filter` (for :nth-child(An+B of S)).
-    private static int GetFilteredIndex(Element element, Selector[] filter, Element? scope, bool fromEnd)
+    private static int GetFilteredIndex(Element element, Selector[] filter, Element? scope, bool fromEnd, MatchContext? context)
     {
         int index = 1;
         for (var sib = fromEnd ? element.NextSibling : element.PreviousSibling; sib != null; sib = fromEnd ? sib.NextSibling : sib.PreviousSibling)
         {
-            if (sib is Element e && MatchesList(e, filter, scope)) index++;
+            if (sib is Element e && MatchesList(e, filter, scope, context)) index++;
         }
         return index;
     }

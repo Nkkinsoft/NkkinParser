@@ -1,6 +1,5 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
-using System.Runtime.CompilerServices;
 
 namespace NkkinParser.Indexing;
 
@@ -8,50 +7,72 @@ namespace NkkinParser.Indexing;
 /// Precomputed id/class/tag lookups for one document, built by a single walk. Build one per
 /// document and reuse it across repeated queries. Class and tag lookups are case-insensitive,
 /// matching how the selector engine compares them, so results never depend on whether an index
-/// was supplied.
+/// was supplied. The snapshot is rebuilt lazily on the first lookup after a DOM edit.
+/// Concurrent reads of an unchanged document are supported; do not mutate a document while querying it.
 /// </summary>
 public sealed class DocumentIndex
 {
     private readonly Document _document;
-    private readonly FrozenDictionary<string, ImmutableArray<Element>> _ids;
-    private readonly FrozenDictionary<string, ImmutableArray<Element>> _classes;
-    private readonly FrozenDictionary<string, ImmutableArray<Element>> _tags;
-    private readonly Dictionary<Element, int> _ranks;
+    private sealed record Snapshot(
+        long Version,
+        FrozenDictionary<string, ImmutableArray<Element>> Ids,
+        FrozenDictionary<string, ImmutableArray<Element>> Classes,
+        FrozenDictionary<string, ImmutableArray<Element>> Tags,
+        Dictionary<Element, int> Ranks);
 
-    internal int ElementCount { get; private set; }
+    private Snapshot _snapshot;
+    private readonly object _refreshGate = new();
+
+    internal int ElementCount => Current.Ranks.Count;
     internal Document IndexedDocument => _document;
 
-    /// <summary>The root element that was indexed.</summary>
+    /// <summary>The current document root.</summary>
     public Element? DocumentElement => _document.DocumentElement;
 
     /// <summary>Indexes <paramref name="document"/>. The arena parameter is unused and kept for API compatibility.</summary>
     public DocumentIndex(Document document, ArenaAllocator? arena = null)
     {
         _document = document ?? throw new ArgumentNullException(nameof(document));
+        _snapshot = BuildSnapshot(document);
+    }
 
+    private Snapshot Current
+    {
+        get
+        {
+            var snapshot = Volatile.Read(ref _snapshot);
+            if (snapshot.Version == _document.IndexVersion) return snapshot;
+
+            // A document may be queried concurrently after an edit. Publish only a fully built
+            // immutable snapshot; no thread sees partially populated dictionaries or stale ranks.
+            lock (_refreshGate)
+            {
+                snapshot = _snapshot;
+                if (snapshot.Version != _document.IndexVersion)
+                    Volatile.Write(ref _snapshot, snapshot = BuildSnapshot(_document));
+                return snapshot;
+            }
+        }
+    }
+
+    private static Snapshot BuildSnapshot(Document document)
+    {
         var idsBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.Ordinal);
         var classesBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.OrdinalIgnoreCase);
         var tagsBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.OrdinalIgnoreCase);
         var ranks = new Dictionary<Element, int>();
 
+        long version = document.IndexVersion;
         Index(document.DocumentElement, idsBuilder, classesBuilder, tagsBuilder, ranks);
 
-        _ranks = ranks;
-        _ids = idsBuilder.ToFrozenDictionary(
-            kvp => kvp.Key,
-            kvp => kvp.Value.DrainToImmutable(),
-            StringComparer.Ordinal);
-        _classes = classesBuilder.ToFrozenDictionary(
-            kvp => kvp.Key,
-            kvp => kvp.Value.DrainToImmutable(),
-            StringComparer.OrdinalIgnoreCase);
-        _tags = tagsBuilder.ToFrozenDictionary(
-            kvp => kvp.Key,
-            kvp => kvp.Value.DrainToImmutable(),
-            StringComparer.OrdinalIgnoreCase);
+        return new Snapshot(version,
+            idsBuilder.ToFrozenDictionary(kvp => kvp.Key, kvp => kvp.Value.DrainToImmutable(), StringComparer.Ordinal),
+            classesBuilder.ToFrozenDictionary(kvp => kvp.Key, kvp => kvp.Value.DrainToImmutable(), StringComparer.OrdinalIgnoreCase),
+            tagsBuilder.ToFrozenDictionary(kvp => kvp.Key, kvp => kvp.Value.DrainToImmutable(), StringComparer.OrdinalIgnoreCase),
+            ranks);
     }
 
-    private void Index(
+    private static void Index(
         Element? element,
         Dictionary<string, ImmutableArray<Element>.Builder> idsBuilder,
         Dictionary<string, ImmutableArray<Element>.Builder> classesBuilder,
@@ -78,14 +99,14 @@ public sealed class DocumentIndex
         }
     }
 
-    private void IndexElement(
+    private static void IndexElement(
         Element element,
         Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> idsLookup,
         Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> classesLookup,
         Dictionary<string, ImmutableArray<Element>.Builder> tagsBuilder,
         Dictionary<Element, int> ranks)
     {
-        ranks[element] = ElementCount++;
+        ranks[element] = ranks.Count;
         var attributes = element.ReadAttributes;
 
         if (attributes.TryGetSpan("id", out var id) && !id.IsEmpty)
@@ -133,12 +154,12 @@ public sealed class DocumentIndex
         list.Add(element);
     }
 
-    internal int GetRank(Element element) => _ranks.TryGetValue(element, out int rank) ? rank : int.MaxValue;
+    internal int GetRank(Element element) => Current.Ranks.TryGetValue(element, out int rank) ? rank : int.MaxValue;
 
     /// <summary>Gets the first element with the given id (as <c>getElementById</c> does).</summary>
     public bool TryGetById(string id, out Element? element)
     {
-        if (_ids.TryGetValue(id, out var list) && list.Length > 0)
+        if (Current.Ids.TryGetValue(id, out var list) && list.Length > 0)
         {
             element = list[0];
             return true;
@@ -147,17 +168,17 @@ public sealed class DocumentIndex
         return false;
     }
 
-    internal ImmutableArray<Element> GetAllById(string id) => Lookup(_ids, id);
+    internal ImmutableArray<Element> GetAllById(string id) => Lookup(Current.Ids, id);
 
     /// <summary>Gets the elements carrying the class, in document order.</summary>
-    public ImmutableArray<Element> GetByClass(string cls) => Lookup(_classes, cls);
+    public ImmutableArray<Element> GetByClass(string cls) => Lookup(Current.Classes, cls);
 
     /// <summary>Gets the elements with the tag name, in document order.</summary>
-    public ImmutableArray<Element> GetByTag(string tag) => Lookup(_tags, tag);
+    public ImmutableArray<Element> GetByTag(string tag) => Lookup(Current.Tags, tag);
 
-    internal ImmutableArray<Element> GetClassCandidates(string cls) => Lookup(_classes, cls);
+    internal ImmutableArray<Element> GetClassCandidates(string cls) => Lookup(Current.Classes, cls);
 
-    internal ImmutableArray<Element> GetTagCandidates(string tag) => Lookup(_tags, tag);
+    internal ImmutableArray<Element> GetTagCandidates(string tag) => Lookup(Current.Tags, tag);
 
     // A missing key must give an empty array, never default(ImmutableArray<T>): the default value
     // throws on Length and on enumeration, which turned every indexed query for an absent id,

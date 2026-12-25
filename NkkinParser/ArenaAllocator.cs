@@ -119,12 +119,14 @@ public sealed unsafe class ArenaAllocator : IDisposable
         return new T();
     }
 
-    /// <summary>Creates (or, with pooling, rents) a managed object whose lifetime is tied to this arena.</summary>
+    /// <summary>Creates a managed object. With pooling enabled, built-in DOM nodes are rented and returned on disposal; other types are always created fresh.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public T AllocateManaged<T>() where T : class, new()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (!_pooling) return Create<T>();
+        // Only DOM nodes have a reset contract. Arbitrary user objects must be new instances;
+        // returning them through the process-wide pool would expose a previous caller's state.
+        if (!_pooling || !typeof(Node).IsAssignableFrom(typeof(T))) return Create<T>();
 
         if (_currentManagedSlab == null || _managedOffset >= _currentManagedSlab.Length)
         {
@@ -169,17 +171,24 @@ public sealed unsafe class ArenaAllocator : IDisposable
                     if (obj == null) break; // slabs fill front-to-back; only the last slab can be partial
 
                     var pool = _pools.GetOrAdd(obj.GetType(), static _ => new NodePool());
-                    if (Volatile.Read(ref pool.Count) >= MaxPooledPerType) continue;
+                    // Reserve capacity atomically before publishing the node. Otherwise concurrent
+                    // returns can exceed the limit, or a rent can decrement before the count rises.
+                    if (Interlocked.Increment(ref pool.Count) > MaxPooledPerType)
+                    {
+                        Interlocked.Decrement(ref pool.Count);
+                        continue;
+                    }
 
                     // Reset now, not on rent: a pooled node must not keep its old subtree,
                     // text and attribute buffers alive while it sits in the pool.
-                    (obj as Node)?.ResetForPool();
+                    ((Node)obj).ResetForPool();
                     pool.Bag.Add(obj);
-                    Interlocked.Increment(ref pool.Count);
                 }
             }
         }
         _managedSlabs.Clear();
+        _currentManagedSlab = null;
+        _managedOffset = 0;
         GC.SuppressFinalize(this);
     }
 
