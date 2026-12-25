@@ -2,6 +2,18 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## Unreleased
+
+### Fixed
+
+- `DocumentIndex` refreshes its immutable lookup snapshot after a document's tree, element tag, ID or class changes, including direct edits through `Element.Attributes`. Indexes remain reusable across edits, and concurrent reads of an unchanged document are safe.
+- Invalid selector tokens and missing attribute operands no longer silently match valid prefixes; explicit case-sensitive attribute flags are supported.
+- The opt-in managed pool recycles only resettable built-in DOM nodes, never arbitrary caller objects. Returning nodes reserves a bounded pool slot atomically and releases arena tracking references on disposal.
+
+### Performance
+
+- Unfiltered `:nth-child()`, `:nth-last-child()`, `:nth-of-type()` and `:nth-last-of-type()` queries reuse a bounded, query-local sibling cursor instead of repeatedly walking wide sibling lists from scratch. Ordinary selectors keep their existing no-cursor path; single-element and filtered position checks retain their direct fallback.
+
 ## 4.2.0
 
 Adds to the 4.1.0 API without breaking changes, hardens parser/selector/XPath/sanitizer/loader edge cases, and reduces allocations across indexing, selectors, XPath, extraction, and streaming.

@@ -115,6 +115,8 @@ public abstract partial class Node
     {
         ValidateInsert(child);
         var oldDocument = child.Parent as Document;
+        child.Parent?.MarkIndexDirty();
+        MarkIndexDirty();
         AppendChildUnchecked(child);
         if (oldDocument is not null && !ReferenceEquals(oldDocument, this))
             oldDocument.RefreshDocumentElement();
@@ -129,17 +131,13 @@ public abstract partial class Node
     {
         ValidateInsert(child);
         var oldDocument = child.Parent as Document;
-        if (reference is null)
-        {
-            AppendChildUnchecked(child);
-        }
-        else
-        {
-            if (!ReferenceEquals(reference.Parent, this))
-                throw new ArgumentException("The reference node is not a child of this node.", nameof(reference));
-            if (ReferenceEquals(reference, child)) return;
-            InsertBeforeUnchecked(child, reference);
-        }
+        if (reference is not null && !ReferenceEquals(reference.Parent, this))
+            throw new ArgumentException("The reference node is not a child of this node.", nameof(reference));
+        if (ReferenceEquals(reference, child)) return;
+        child.Parent?.MarkIndexDirty();
+        MarkIndexDirty();
+        if (reference is null) AppendChildUnchecked(child);
+        else InsertBeforeUnchecked(child, reference);
         if (oldDocument is not null && !ReferenceEquals(oldDocument, this))
             oldDocument.RefreshDocumentElement();
         (this as Document)?.RefreshDocumentElement();
@@ -157,6 +155,9 @@ public abstract partial class Node
     /// <summary>Removes all children.</summary>
     public void RemoveAllChildren()
     {
+        // Also invalidate an empty container: InnerHtml replaces its children through the
+        // parser's unchecked append path after this call.
+        MarkIndexDirty();
         while (FirstChild is { } child) child.Detach();
         (this as Document)?.RefreshDocumentElement();
     }
@@ -165,6 +166,7 @@ public abstract partial class Node
     public void Remove()
     {
         var parent = Parent;
+        parent?.MarkIndexDirty();
         Detach();
         (parent as Document)?.RefreshDocumentElement();
     }
@@ -213,6 +215,10 @@ public abstract partial class Node
         if (this is Text or Comment or Doctype or ProcessingInstruction) throw new InvalidOperationException($"A {NodeType} node cannot have children.");
         if (child.Contains(this)) throw new ArgumentException("A node cannot be inserted into itself or one of its descendants.", nameof(child));
     }
+
+    // Public edits invalidate indexes. The parser's unchecked construction paths deliberately
+    // stay independent of mutation tracking so parsing deep trees does not take O(depth) per node.
+    internal void MarkIndexDirty() => OwnerDocument?.InvalidateIndexes();
 
     // Fast paths for the parser: no validation (it only builds valid trees) and no O(depth) walks.
     internal virtual void AppendChildUnchecked(Node child)
@@ -287,6 +293,12 @@ public sealed partial class Document : Node
 {
     /// <summary>The root html element, or null.</summary>
     public Element? DocumentElement { get; internal set; }
+
+    // DOM mutations are not thread-safe; this version identifies a completed tree state for
+    // indexes, including direct changes through Element.Attributes.
+    internal long IndexVersion { get; private set; }
+    internal void InvalidateIndexes() => IndexVersion++;
+
     /// <summary>Creates an empty document.</summary>
     public Document() => NodeType = NodeType.Document;
 
@@ -404,6 +416,7 @@ public sealed partial class Document : Node
     {
         base.ResetForPool();
         DocumentElement = null;
+        InvalidateIndexes();
         BaseUri = null;
         IsQuirksMode = false;
     }
@@ -413,7 +426,17 @@ public sealed partial class Document : Node
 public sealed partial class Element : Node
 {
     /// <summary>The tag name: lower-cased for HTML elements, with the camelCase spelling restored for SVG elements such as <c>foreignObject</c>.</summary>
-    public string TagName { get; set; } = string.Empty;
+    public string TagName
+    {
+        get => _tagName;
+        set
+        {
+            if (string.Equals(_tagName, value, StringComparison.Ordinal)) return;
+            _tagName = value;
+            if (Parent is not null) MarkIndexDirty();
+        }
+    }
+    private string _tagName = string.Empty;
     /// <summary>Whether this is an HTML, SVG or MathML element.</summary>
     public ElementNamespace Namespace { get; internal set; }
 
@@ -425,7 +448,7 @@ public sealed partial class Element : Node
     public bool IsTemplate => Namespace == ElementNamespace.Html && TagName == "template";
     /// <summary>The element's attributes.</summary>
     public AttributeCollection Attributes =>
-        _attributes ?? Interlocked.CompareExchange(ref _attributes, new AttributeCollection(), null) ?? _attributes;
+        _attributes ?? Interlocked.CompareExchange(ref _attributes, new AttributeCollection(this), null) ?? _attributes;
 
     // Created on first use: about a third of the elements of a typical page have no attributes.
     private AttributeCollection? _attributes;
@@ -778,6 +801,21 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
     // Shared stand-in for an element that has no attribute collection yet; only ever read.
     internal static readonly AttributeCollection Empty = new();
 
+    private readonly Element? _owner;
+
+    /// <summary>Creates a standalone attribute collection.</summary>
+    public AttributeCollection() { }
+
+    internal AttributeCollection(Element owner) => _owner = owner;
+
+    private void InvalidateIfIndexed(string? name)
+    {
+        if (_owner?.Parent is not null &&
+            (string.Equals(name, "id", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(name, "class", StringComparison.OrdinalIgnoreCase)))
+            _owner.MarkIndexDirty();
+    }
+
     private StoredAttribute[] _items = [];
     private int _count;
 
@@ -804,6 +842,7 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
 
         _items[_count++] = new StoredAttribute(name, _valuePos, len);
         _valuePos += len;
+        InvalidateIfIndexed(name);
     }
 
     /// <summary>Appends an attribute.</summary>
@@ -819,7 +858,12 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
 
     internal string GetNameAt(int index) => _items[index].Name;
 
-    internal void SetNameAt(int index, string name) => _items[index] = _items[index] with { Name = name };
+    internal void SetNameAt(int index, string name)
+    {
+        InvalidateIfIndexed(_items[index].Name);
+        _items[index] = _items[index] with { Name = name };
+        InvalidateIfIndexed(name);
+    }
 
     internal ReadOnlySpan<char> GetValueSpanAt(int index)
     {
@@ -869,6 +913,7 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
         _count = count;
         _values = source._valuePos == 0 ? [] : source._values.AsSpan(0, source._valuePos).ToArray();
         _valuePos = source._valuePos;
+        if (_owner?.Parent is not null) _owner.MarkIndexDirty();
     }
 
     /// <summary>Gets the value of <paramref name="name"/> (case-insensitive).</summary>
@@ -893,6 +938,7 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
             return;
         }
 
+        InvalidateIfIndexed(name);
         ref var stored = ref _items[i];
         if (value.Length <= stored.Length)
         {
@@ -921,6 +967,7 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
         if (i < 0) return false;
         Array.Copy(_items, i + 1, _items, i, _count - i - 1);
         _items[--_count] = default;
+        InvalidateIfIndexed(name);
         return true;
     }
 
@@ -972,6 +1019,7 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
     /// <summary>Removes all attributes.</summary>
     public void Clear()
     {
+        if (_count != 0 && _owner?.Parent is not null) _owner.MarkIndexDirty();
         Array.Clear(_items, 0, _count); // drop name references
         _count = 0;
         _valuePos = 0;

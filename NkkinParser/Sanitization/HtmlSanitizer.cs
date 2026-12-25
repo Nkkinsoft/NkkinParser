@@ -160,7 +160,9 @@ public sealed class HtmlSanitizer
     public void SanitizeChildren(Node root)
     {
         ArgumentNullException.ThrowIfNull(root);
-        Walk(root);
+        root.MarkIndexDirty();
+        try { Walk(root); }
+        finally { (root as Document)?.RefreshDocumentElement(); }
     }
 
     // Returns true when the output may not parse back to the same tree (an element was unwrapped, or the parser left content where it cannot be reparsed).
