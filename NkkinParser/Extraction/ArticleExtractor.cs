@@ -394,25 +394,21 @@ internal sealed partial class ArticleExtractor
         if ((pass & Pass.CleanConditionally) != 0)
         {
             var stats = Measure(content);
-            var blocks = content.Descendants().Where(e => e.TagName is "table" or "ul" or "ol" or "div" or "section" or "header" or "figure").ToList();
+            var blocks = CollectBlocks(content);
+            // What has been removed inside each block so far. In reverse document order inner blocks
+            // come first, so a block's own figure is final when it is judged, and handing it to the
+            // nearest enclosing block keeps every step O(1): walking all the ancestors to subtract a
+            // removed block was O(depth) per block, quadratic on deeply nested pages.
+            var removedBelow = new Stats[blocks.Count];
             for (int i = blocks.Count - 1; i >= 0; i--)
             {
-                // In reverse document order inner blocks come first, so nothing around this block has been
-                // removed yet (and no O(depth) containment check is needed).
-                var block = blocks[i];
-                if (!ShouldRemove(block, weigh, scores, stats)) continue;
-                // Keep the totals of the blocks around it right for the outer blocks judged next.
-                var removed = stats[block];
-                for (var ancestor = block.Parent as Element; ancestor is not null; ancestor = ancestor.Parent as Element)
-                {
-                    if (stats.TryGetValue(ancestor, out var a))
-                    {
-                        a.Subtract(removed);
-                        stats[ancestor] = a;
-                    }
-                    if (ReferenceEquals(ancestor, content)) break;
-                }
-                block.Remove();
+                var (block, enclosing, inFigure) = blocks[i];
+                var measured = stats.TryGetValue(block, out var found) ? found : default;
+                var current = measured;
+                current.Subtract(removedBelow[i]);
+                bool remove = ShouldRemove(block, current, inFigure, weigh, scores);
+                if (remove) block.Remove();
+                if (enclosing >= 0) removedBelow[enclosing].Add(remove ? measured : removedBelow[i]);
             }
         }
 
@@ -427,9 +423,8 @@ internal sealed partial class ArticleExtractor
         }
     }
 
-    private static bool ShouldRemove(Element block, bool weigh, Dictionary<Element, double> scores, Dictionary<Element, Stats> stats)
+    private static bool ShouldRemove(Element block, in Stats st, bool inFigure, bool weigh, Dictionary<Element, double> scores)
     {
-        var st = stats.TryGetValue(block, out var found) ? found : default;
         if (block.TagName == "table" && IsDataTable(block)) return false;
         if (st.Code > 0 || block.TagName == "figure" && st.Images > 0) return false;
 
@@ -443,7 +438,7 @@ internal sealed partial class ArticleExtractor
         bool isList = block.TagName is "ul" or "ol";
         double density = LinkDensity(st);
 
-        if (st.Images > 1 && paragraphs / (double)st.Images < 0.5 && block.Closest("figure") is null) return true;
+        if (st.Images > 1 && paragraphs / (double)st.Images < 0.5 && !inFigure) return true;
         if (!isList && items > paragraphs) return true;
         if (st.Inputs > paragraphs / 3) return true;
         if (!isList && st.Text < 25 && (st.Images == 0 || st.Images > 2)) return true;
@@ -545,6 +540,48 @@ internal sealed partial class ArticleExtractor
 
     // Text length, link text length and commas of every element under (and including) `root`, in one
     // pass: elements in document order, then each element's totals added to its parent in reverse.
+    private static bool IsCleanableBlock(string tag) => tag is "table" or "ul" or "ol" or "div" or "section" or "header" or "figure";
+
+    // The blocks that conditional cleaning judges, in document order, each with the index of the
+    // nearest enclosing block (-1 for none) and whether it is, or sits inside, a figure. One
+    // iterative walk; template content is inert.
+    private static List<(Element Block, int Enclosing, bool InFigure)> CollectBlocks(Element root)
+    {
+        var blocks = new List<(Element, int, bool)>();
+        var levels = new Stack<(int Block, bool InFigure)>();
+        int enclosing = -1;
+        bool inFigure = root.Closest("figure") is not null;
+        Node? node = root.FirstChild;
+        while (node is not null)
+        {
+            if (node is Element e)
+            {
+                bool selfInFigure = inFigure || e.TagName == "figure";
+                int self = enclosing;
+                if (IsCleanableBlock(e.TagName))
+                {
+                    blocks.Add((e, enclosing, selfInFigure));
+                    self = blocks.Count - 1;
+                }
+                if (!e.IsTemplate && e.FirstChild is { } child)
+                {
+                    levels.Push((enclosing, inFigure));
+                    (enclosing, inFigure) = (self, selfInFigure);
+                    node = child;
+                    continue;
+                }
+            }
+            while (node.NextSibling is null)
+            {
+                node = node.Parent;
+                if (node is null || ReferenceEquals(node, root)) { node = null; break; }
+                (enclosing, inFigure) = levels.Pop();
+            }
+            node = node?.NextSibling;
+        }
+        return blocks;
+    }
+
     private static Dictionary<Element, Stats> Measure(Element root)
     {
         var stats = new Dictionary<Element, Stats>(ReferenceEqualityComparer.Instance);

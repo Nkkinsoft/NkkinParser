@@ -244,9 +244,15 @@ public sealed class CssSelectorParser
                 while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
 
                 int nameStart = i;
-                while (i < span.Length && !char.IsWhiteSpace(span[i]) && span[i] != '=' && span[i] != ']' && span[i] != '*' && span[i] != '^' && span[i] != '$' && span[i] != '~' && span[i] != '|' && span[i] != '!') i++;
+                bool nameEscaped = false;
+                while (i < span.Length && !char.IsWhiteSpace(span[i]) && span[i] != '=' && span[i] != ']' && span[i] != '*' && span[i] != '^' && span[i] != '$' && span[i] != '~' && span[i] != '|' && span[i] != '!')
+                {
+                    // "[xlink\:href]": an escaped character (and a hex escape's closing space) is part of the name.
+                    if (span[i] == '\\') { nameEscaped = true; i = SkipEscape(span, i); }
+                    else i++;
+                }
                 if (i == nameStart) return null;
-                string attrName = span.Slice(nameStart, i - nameStart).ToString();
+                string attrName = nameEscaped ? Unescape(span.Slice(nameStart, i - nameStart)) : span.Slice(nameStart, i - nameStart).ToString();
 
                 while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
 
@@ -283,9 +289,14 @@ public sealed class CssSelectorParser
                     else
                     {
                         int valStart = i;
-                        while (i < span.Length && span[i] != ']' && !char.IsWhiteSpace(span[i])) i++;
+                        bool valueEscaped = false;
+                        while (i < span.Length && span[i] != ']' && !char.IsWhiteSpace(span[i]))
+                        {
+                            if (span[i] == '\\') { valueEscaped = true; i = SkipEscape(span, i); }
+                            else i++;
+                        }
                         if (valStart == i) return null; // an empty value must be quoted
-                        val = span.Slice(valStart, i - valStart).ToString();
+                        val = valueEscaped ? Unescape(span.Slice(valStart, i - valStart)) : span.Slice(valStart, i - valStart).ToString();
                     }
 
                     // Optional case-insensitivity flag: [attr=value i] or [attr=value I]
@@ -609,26 +620,47 @@ public sealed class CssSelectorParser
             }
             else if (c == '\\' && i + 1 < span.Length)
             {
-                i++;
-                if (char.IsAsciiHexDigit(span[i]))
-                {
-                    int hexStart = i;
-                    while (i < span.Length && i - hexStart < 6 && char.IsAsciiHexDigit(span[i])) i++;
-                    int code = int.Parse(span.Slice(hexStart, i - hexStart), System.Globalization.NumberStyles.HexNumber);
-                    if (code == 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) code = 0xFFFD;
-                    sb.Append(char.ConvertFromUtf32(code));
-                    if (i < span.Length && char.IsWhiteSpace(span[i])) i++; // one whitespace ends a hex escape
-                }
-                else
-                {
-                    sb.Append(span[i]);
-                    i++;
-                }
+                AppendEscape(span, ref i, sb);
             }
             else
             {
                 break;
             }
+        }
+        return sb.ToString();
+    }
+
+    // Decodes a backslash escape at span[i] into sb and moves i past it (and past the one
+    // whitespace that may end a hex escape). Requires i + 1 < span.Length.
+    private static void AppendEscape(ReadOnlySpan<char> span, ref int i, System.Text.StringBuilder sb)
+    {
+        i++;
+        if (char.IsAsciiHexDigit(span[i]))
+        {
+            int hexStart = i;
+            while (i < span.Length && i - hexStart < 6 && char.IsAsciiHexDigit(span[i])) i++;
+            int code = int.Parse(span.Slice(hexStart, i - hexStart), System.Globalization.NumberStyles.HexNumber);
+            if (code == 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) code = 0xFFFD;
+            sb.Append(char.ConvertFromUtf32(code));
+            if (i < span.Length && char.IsWhiteSpace(span[i])) i++; // one whitespace ends a hex escape
+        }
+        else
+        {
+            sb.Append(span[i]);
+            i++;
+        }
+    }
+
+    // Resolves every escape in an attribute name or unquoted value; other characters pass through.
+    private static string Unescape(ReadOnlySpan<char> raw)
+    {
+        var sb = new System.Text.StringBuilder(raw.Length);
+        int i = 0;
+        while (i < raw.Length)
+        {
+            if (raw[i] == '\\' && i + 1 < raw.Length) AppendEscape(raw, ref i, sb);
+            else if (raw[i] == '\\') i++; // a lone trailing backslash stands for nothing
+            else sb.Append(raw[i++]);
         }
         return sb.ToString();
     }

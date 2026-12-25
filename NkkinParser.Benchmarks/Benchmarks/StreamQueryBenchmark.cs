@@ -33,7 +33,7 @@ public class StreamQueryBenchmark
         var doc = new HtmlDocument();
         doc.LoadHtml(_html);
         int n = 0;
-        foreach (var a in doc.DocumentNode.SelectNodes("//a[@href]")) n += a.GetAttributeValue("href", "").Length;
+        foreach (var a in doc.DocumentNode.SelectNodes("//a[@href]") ?? Enumerable.Empty<HtmlAgilityPack.HtmlNode>()) n += a.GetAttributeValue("href", "").Length;
         return n;
     }
 

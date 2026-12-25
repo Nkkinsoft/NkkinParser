@@ -38,7 +38,7 @@ public class ExtractionBenchmark
     public int Links_HtmlAgilityPack()
     {
         int n = 0;
-        foreach (var a in _hapDoc.DocumentNode.SelectNodes("//a[@href]"))
+        foreach (var a in _hapDoc.DocumentNode.SelectNodes("//a[@href]") ?? Enumerable.Empty<HtmlAgilityPack.HtmlNode>())
         {
             var url = new Uri(BaseUri, a.GetAttributeValue("href", ""));
             n += url.AbsoluteUri.Length + HtmlEntity.DeEntitize(a.InnerText).Trim().Length;
@@ -67,7 +67,7 @@ public class ExtractionBenchmark
     public int OpenGraph_HtmlAgilityPack()
     {
         var og = new Dictionary<string, string>();
-        foreach (var meta in _hapDoc.DocumentNode.SelectNodes("//meta[@property]"))
+        foreach (var meta in _hapDoc.DocumentNode.SelectNodes("//meta[@property]") ?? Enumerable.Empty<HtmlAgilityPack.HtmlNode>())
         {
             var property = meta.GetAttributeValue("property", "").ToLowerInvariant();
             if (property.StartsWith("og:")) og.TryAdd(property, meta.GetAttributeValue("content", ""));

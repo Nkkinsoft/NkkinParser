@@ -9,10 +9,14 @@ This project follows [Semantic Versioning](https://semver.org/). There were no t
 - `DocumentIndex` refreshes its immutable lookup snapshot after a document's tree, element tag, ID or class changes, including direct edits through `Element.Attributes`. Indexes remain reusable across edits, and concurrent reads of an unchanged document are safe.
 - Invalid selector tokens and missing attribute operands no longer silently match valid prefixes; explicit case-sensitive attribute flags are supported.
 - The opt-in managed pool recycles only resettable built-in DOM nodes, never arbitrary caller objects. Returning nodes reserves a bounded pool slot atomically and releases arena tracking references on disposal.
+- Attribute selectors resolve CSS escapes in attribute names and unquoted values, so `[xlink\:href]`, `[data-x\:y]` and `[data-v=a\:b]` match.
 
 ### Performance
 
 - Unfiltered `:nth-child()`, `:nth-last-child()`, `:nth-of-type()` and `:nth-last-of-type()` queries reuse a bounded, query-local sibling cursor instead of repeatedly walking wide sibling lists from scratch. Ordinary selectors keep their existing no-cursor path; single-element and filtered position checks retain their direct fallback.
+- Sibling lists of up to 32 nodes are counted directly, so positional selectors on ordinary pages cost what they did in 4.2.0 while wide lists keep the cursor.
+- Edits look for an index to invalidate only when an up-to-date index lists the edited element, and then once per round of edits. Changing `id`/`class`, renaming, inserting or removing elements in an unindexed or already-stale document no longer walks to the root each time, which made bulk edits quadratic on deep trees (20,000 nested elements: 733 ms → 37 ms unindexed, 1,395 ms → 52 ms indexed).
+- `ExtractArticle` hands each removed block's totals to its nearest enclosing block instead of subtracting them from every ancestor, which made conditional cleaning quadratic in depth (20,000 nested elements with no paragraph: about 24 s → 0.26 s). Output is unchanged.
 
 ## 4.2.0
 

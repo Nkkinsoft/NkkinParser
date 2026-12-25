@@ -63,7 +63,9 @@ public sealed class DocumentIndex
         var ranks = new Dictionary<Element, int>();
 
         long version = document.IndexVersion;
-        Index(document.DocumentElement, idsBuilder, classesBuilder, tagsBuilder, ranks);
+        var stamp = new IndexStamp();
+        Index(document.DocumentElement, idsBuilder, classesBuilder, tagsBuilder, ranks, stamp);
+        document.LatestIndexStamp = stamp;
 
         return new Snapshot(version,
             idsBuilder.ToFrozenDictionary(kvp => kvp.Key, kvp => kvp.Value.DrainToImmutable(), StringComparer.Ordinal),
@@ -77,7 +79,8 @@ public sealed class DocumentIndex
         Dictionary<string, ImmutableArray<Element>.Builder> idsBuilder,
         Dictionary<string, ImmutableArray<Element>.Builder> classesBuilder,
         Dictionary<string, ImmutableArray<Element>.Builder> tagsBuilder,
-        Dictionary<Element, int> ranks)
+        Dictionary<Element, int> ranks,
+        IndexStamp stamp)
     {
         if (element is null) return;
 
@@ -89,7 +92,7 @@ public sealed class DocumentIndex
         while (pending.Count > 0)
         {
             var current = pending.Pop();
-            IndexElement(current, idLookup, classLookup, tagsBuilder, ranks);
+            IndexElement(current, idLookup, classLookup, tagsBuilder, ranks, stamp);
             if (current.IsTemplate) continue; // template content is inert
 
             for (var child = current.LastChild; child is not null; child = child.PreviousSibling)
@@ -104,9 +107,11 @@ public sealed class DocumentIndex
         Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> idsLookup,
         Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> classesLookup,
         Dictionary<string, ImmutableArray<Element>.Builder> tagsBuilder,
-        Dictionary<Element, int> ranks)
+        Dictionary<Element, int> ranks,
+        IndexStamp stamp)
     {
         ranks[element] = ranks.Count;
+        element.IndexStamp = stamp;
         var attributes = element.ReadAttributes;
 
         if (attributes.TryGetSpan("id", out var id) && !id.IsEmpty)
