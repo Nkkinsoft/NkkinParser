@@ -27,7 +27,13 @@ public enum AttributeOperator : byte
 }
 
 /// <summary>An attribute condition such as <c>[href^=http]</c>.</summary>
-public readonly record struct AttributeFilter(string Name, string Value, AttributeOperator Operator, bool CaseInsensitive = false);
+public readonly record struct AttributeFilter(string Name, string Value, AttributeOperator Operator, bool CaseInsensitive = false)
+{
+    // No i/s flag and the attribute is one whose value HTML compares ASCII case-insensitively on HTML
+    // elements (type, lang, dir, rel, ...): [type=checkbox] matches type="Checkbox", as in browsers.
+    // Set by the parser; an explicit "s" flag leaves it off.
+    internal bool HtmlCaseInsensitive { get; init; }
+}
 
 /// <summary>The supported pseudo-classes.</summary>
 public enum PseudoClassType : byte
