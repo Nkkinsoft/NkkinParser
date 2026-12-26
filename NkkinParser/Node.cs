@@ -115,8 +115,7 @@ public abstract partial class Node
     {
         ValidateInsert(child);
         var oldDocument = child.Parent as Document;
-        child.Parent?.MarkIndexDirty();
-        MarkIndexDirty();
+        MarkIndexesForMove(child);
         AppendChildUnchecked(child);
         if (oldDocument is not null && !ReferenceEquals(oldDocument, this))
             oldDocument.RefreshDocumentElement();
@@ -134,8 +133,7 @@ public abstract partial class Node
         if (reference is not null && !ReferenceEquals(reference.Parent, this))
             throw new ArgumentException("The reference node is not a child of this node.", nameof(reference));
         if (ReferenceEquals(reference, child)) return;
-        child.Parent?.MarkIndexDirty();
-        MarkIndexDirty();
+        MarkIndexesForMove(child);
         if (reference is null) AppendChildUnchecked(child);
         else InsertBeforeUnchecked(child, reference);
         if (oldDocument is not null && !ReferenceEquals(oldDocument, this))
@@ -157,7 +155,7 @@ public abstract partial class Node
     {
         // Also invalidate an empty container: InnerHtml replaces its children through the
         // parser's unchecked append path after this call.
-        MarkIndexDirty();
+        MarkIndexDirtyIfIndexed();
         while (FirstChild is { } child) child.Detach();
         (this as Document)?.RefreshDocumentElement();
     }
@@ -166,7 +164,8 @@ public abstract partial class Node
     public void Remove()
     {
         var parent = Parent;
-        parent?.MarkIndexDirty();
+        // Only elements are indexed; removing text or a comment leaves every lookup unchanged.
+        if (this is Element { IsIndexed: true }) parent?.MarkIndexDirty();
         Detach();
         (parent as Document)?.RefreshDocumentElement();
     }
@@ -218,7 +217,27 @@ public abstract partial class Node
 
     // Public edits invalidate indexes. The parser's unchecked construction paths deliberately
     // stay independent of mutation tracking so parsing deep trees does not take O(depth) per node.
+    // Finding the document is an O(depth) walk, so edits skip it when no current index snapshot can
+    // list the node. Each snapshot stamps the elements it lists (Element.IndexStamp), and the
+    // document marks its newest stamp stale whenever its version moves on. An element without a
+    // live stamp is outside any document, was put there after the newest snapshot (that insertion
+    // already moved the version on), or belongs to a document that is already out of date: in each
+    // case every snapshot is stale already, so a run of edits walks to the document once.
     internal void MarkIndexDirty() => OwnerDocument?.InvalidateIndexes();
+
+    internal void MarkIndexDirtyIfIndexed()
+    {
+        if (this is Document document) document.InvalidateIndexes();
+        else if (this is Element { IsIndexed: true }) MarkIndexDirty();
+    }
+
+    // Moving an element changes the ranks and lookups of the document it leaves and of the one it joins.
+    private void MarkIndexesForMove(Node child)
+    {
+        if (child is not Element element) return;
+        if (element.IsIndexed) child.Parent?.MarkIndexDirty();
+        MarkIndexDirtyIfIndexed();
+    }
 
     // Fast paths for the parser: no validation (it only builds valid trees) and no O(depth) walks.
     internal virtual void AppendChildUnchecked(Node child)
@@ -297,7 +316,13 @@ public sealed partial class Document : Node
     // DOM mutations are not thread-safe; this version identifies a completed tree state for
     // indexes, including direct changes through Element.Attributes.
     internal long IndexVersion { get; private set; }
-    internal void InvalidateIndexes() => IndexVersion++;
+    // The stamp of the newest index snapshot; it goes stale with the version.
+    internal IndexStamp? LatestIndexStamp;
+    internal void InvalidateIndexes()
+    {
+        IndexVersion++;
+        if (LatestIndexStamp is { } stamp) stamp.Stale = true;
+    }
 
     /// <summary>Creates an empty document.</summary>
     public Document() => NodeType = NodeType.Document;
@@ -417,6 +442,7 @@ public sealed partial class Document : Node
         base.ResetForPool();
         DocumentElement = null;
         InvalidateIndexes();
+        LatestIndexStamp = null;
         BaseUri = null;
         IsQuirksMode = false;
     }
@@ -433,10 +459,15 @@ public sealed partial class Element : Node
         {
             if (string.Equals(_tagName, value, StringComparison.Ordinal)) return;
             _tagName = value;
-            if (Parent is not null) MarkIndexDirty();
+            if (IsIndexed) MarkIndexDirty();
         }
     }
     private string _tagName = string.Empty;
+
+    // The stamp of the newest DocumentIndex snapshot that listed this element. Edits to an element
+    // without a live stamp need not look for an index to invalidate (see Node.MarkIndexDirty).
+    internal IndexStamp? IndexStamp;
+    internal bool IsIndexed => IndexStamp is { Stale: false };
     /// <summary>Whether this is an HTML, SVG or MathML element.</summary>
     public ElementNamespace Namespace { get; internal set; }
 
@@ -698,6 +729,7 @@ public sealed partial class Element : Node
     internal override void ResetForPool()
     {
         base.ResetForPool();
+        IndexStamp = null;
         TagName = string.Empty;
         Namespace = ElementNamespace.Html;
         _attributes?.Clear();
@@ -810,7 +842,7 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
 
     private void InvalidateIfIndexed(string? name)
     {
-        if (_owner?.Parent is not null &&
+        if (_owner is { IsIndexed: true } &&
             (string.Equals(name, "id", StringComparison.OrdinalIgnoreCase) ||
              string.Equals(name, "class", StringComparison.OrdinalIgnoreCase)))
             _owner.MarkIndexDirty();
@@ -913,7 +945,7 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
         _count = count;
         _values = source._valuePos == 0 ? [] : source._values.AsSpan(0, source._valuePos).ToArray();
         _valuePos = source._valuePos;
-        if (_owner?.Parent is not null) _owner.MarkIndexDirty();
+        if (_owner is { IsIndexed: true }) _owner.MarkIndexDirty();
     }
 
     /// <summary>Gets the value of <paramref name="name"/> (case-insensitive).</summary>
@@ -1019,10 +1051,16 @@ public class AttributeCollection : IEnumerable<HtmlAttribute>
     /// <summary>Removes all attributes.</summary>
     public void Clear()
     {
-        if (_count != 0 && _owner?.Parent is not null) _owner.MarkIndexDirty();
+        if (_count != 0 && _owner is { IsIndexed: true }) _owner.MarkIndexDirty();
         Array.Clear(_items, 0, _count); // drop name references
         _count = 0;
         _valuePos = 0;
         if (_values.Length > MaxRetainedValueChars) _values = [];
     }
+}
+
+/// <summary>Shared by the elements one index snapshot listed; stale once their document changes.</summary>
+internal sealed class IndexStamp
+{
+    public bool Stale;
 }

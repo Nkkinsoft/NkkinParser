@@ -629,6 +629,10 @@ public sealed class CompiledSelector
         private SiblingCursor _cursor;
         private Dictionary<(Node Parent, string? Tag), SiblingCursor>? _saved;
 
+        // Sibling lists up to this many nodes are counted directly: a typical row or list is short,
+        // and a direct count is cheaper there than switching and saving cursors.
+        private const int DirectCountLimit = 32;
+
         public int GetPosition(Element element, string? tag, bool fromEnd)
         {
             if (element.Parent is not { } parent || parent.FirstChild == parent.LastChild)
@@ -636,6 +640,16 @@ public sealed class CompiledSelector
 
             if (!ReferenceEquals(parent, _parent) || !string.Equals(tag, _tag, StringComparison.Ordinal))
             {
+                int position = 1, steps = 0;
+                for (var sibling = fromEnd ? element.NextSibling : element.PreviousSibling;
+                     sibling is not null;
+                     sibling = fromEnd ? sibling.NextSibling : sibling.PreviousSibling)
+                {
+                    if (++steps > DirectCountLimit) { position = 0; break; }
+                    if (SiblingCursor.Counts(sibling, tag)) position++;
+                }
+                if (position > 0) return position;
+
                 if (_parent is not null)
                 {
                     _saved ??= new();
@@ -702,7 +716,7 @@ public sealed class CompiledSelector
             return _total - _position + 1;
         }
 
-        private static bool Counts(Node node, string? tag) =>
+        internal static bool Counts(Node node, string? tag) =>
             node is Element e && (tag is null || SameTag(e.TagName, tag));
     }
 

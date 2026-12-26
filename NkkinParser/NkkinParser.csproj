@@ -18,8 +18,8 @@
     <!-- Package metadata -->
     <PackageId>NkkinParser</PackageId>
     <Title>NkkinParser</Title>
-    <Version>4.2.0</Version>
-    <PackageReleaseNotes>4.2.0: security and conformance hardening across parser, selectors, XPath, sanitizer, loader, extraction, Markdown, and streaming; faster indexed selector sorting and zero-alloc class indexing, O(N+M) XPath NodeSet comparisons, shared CLOCK cache, CompiledSelector query overloads, HtmlSanitizer AllowDataAttributes/AllowAriaAttributes, HtmlLoadOptions Timeout/AllowAutoRedirect, and ReadOnlySpan&lt;byte&gt; HtmlStreamQuery overloads. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
+    <Version>4.2.1</Version>
+    <PackageReleaseNotes>4.2.1: DocumentIndex stays accurate after DOM and attribute edits; invalid selector tokens no longer match a valid prefix; CSS escapes in attribute selectors; the opt-in node pool recycles only DOM nodes; fast :nth-* queries on wide sibling lists; bulk edits and ExtractArticle stay linear on deeply nested pages. No API changes. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <Authors>Nkkinsoft</Authors>
     <Owners>Nkkinsoft</Owners>
     <Copyright>Copyright (c) 2026 Nkkinsoft</Copyright>
@@ -43,7 +43,7 @@
     <Deterministic>true</Deterministic>
     <EnablePackageValidation>true</EnablePackageValidation>
     <!-- Compare the public API with the last published package, 4.1.0: a minor release must only add to it. -->
-    <PackageValidationBaselineVersion>4.1.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>4.2.0</PackageValidationBaselineVersion>
 
     <!-- XML docs for the public API. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
