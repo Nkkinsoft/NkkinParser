@@ -822,22 +822,19 @@ public sealed partial class HtmlParser : IDisposable
     // about, so those answers stay valid until the pass reaches each of those nodes.
     private sealed class InlineLookahead
     {
-        private readonly List<Text> _pending = new();
-        private int _head;
+        // How many of the space-only text nodes the last scan passed have not been asked about yet, and
+        // what that scan found. The scan visits every node between its start and where it stops, so the
+        // text nodes the pass asks about next are exactly those, in the same order.
+        private int _remaining;
         private Node? _result;
 
-        public Node? NextInlineContent(Node node)
+        public Node? NextInlineContent(Text node)
         {
-            if (_head < _pending.Count)
+            if (_remaining > 0)
             {
-                if (ReferenceEquals(_pending[_head], node)) { _head++; return _result; }
-                _pending.Clear();
-                _head = 0;
-            }
-            else if (_pending.Count > 0)
-            {
-                _pending.Clear();
-                _head = 0;
+                _remaining--;
+                if (node.Data.AsSpan().IndexOfAnyExcept(' ') < 0) return _result;
+                _remaining = 0; // not a node the scan passed: scan from it instead
             }
 
             Node n = node;
@@ -855,7 +852,7 @@ public sealed partial class HtmlParser : IDisposable
                     if (n is Text text)
                     {
                         if (text.Data.AsSpan().IndexOfAnyExcept(' ') >= 0) return _result = text;
-                        if (text.Data.Length > 0) _pending.Add(text); // an empty one is never asked about
+                        if (text.Data.Length > 0) _remaining++; // an empty one is never asked about
                         break;
                     }
                     if (n is Element element)
