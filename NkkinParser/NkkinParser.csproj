@@ -18,8 +18,8 @@
     <!-- Package metadata -->
     <PackageId>NkkinParser</PackageId>
     <Title>NkkinParser</Title>
-    <Version>4.2.1</Version>
-    <PackageReleaseNotes>4.2.1: DocumentIndex stays accurate after DOM and attribute edits; invalid selector tokens no longer match a valid prefix; CSS escapes in attribute selectors; the opt-in node pool recycles only DOM nodes; fast :nth-* queries on wide sibling lists; bulk edits and ExtractArticle stay linear on deeply nested pages. No API changes. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
+    <Version>4.2.2</Version>
+    <PackageReleaseNotes>4.2.2: the whitespace pass after parsing stays linear (long runs of spaces between inline tags took seconds); attribute selectors compare HTML's case-insensitive attribute values (type, lang, dir, rel, ...) like browsers; the meta charset prescan skips other tags' attributes; XPath document-order sorting stays linear on deep trees; faster indexed selector lists. No API changes. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <Authors>Nkkinsoft</Authors>
     <Owners>Nkkinsoft</Owners>
     <Copyright>Copyright (c) 2026 Nkkinsoft</Copyright>
@@ -42,8 +42,8 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true' or '$(TF_BUILD)' == 'true'">true</ContinuousIntegrationBuild>
     <Deterministic>true</Deterministic>
     <EnablePackageValidation>true</EnablePackageValidation>
-    <!-- Compare the public API with the last published package, 4.1.0: a minor release must only add to it. -->
-    <PackageValidationBaselineVersion>4.2.0</PackageValidationBaselineVersion>
+    <!-- Compare the public API with the last published package: a release must only add to it. -->
+    <PackageValidationBaselineVersion>4.2.1</PackageValidationBaselineVersion>
 
     <!-- XML docs for the public API. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
