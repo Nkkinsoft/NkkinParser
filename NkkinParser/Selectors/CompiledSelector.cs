@@ -135,30 +135,30 @@ public sealed class CompiledSelector
             return best;
         }
 
-        var keys = new List<int>();
-        var found = new List<Element>();
+        // At most `candidates` matches: one pair of arrays, sorted in place on the integer ranks.
+        var keys = new int[candidates];
+        var found = new Element[candidates];
+        int count = 0;
         foreach (var branch in _roots)
         {
             foreach (var element in GetCandidates(branch, index))
             {
                 if (ReferenceEquals(element, exclude) || !MatchesInternal(element, branch, scope: null, context: context)) continue;
-                keys.Add(ranks.TryGetValue(element, out int r) ? r : int.MaxValue);
-                found.Add(element);
+                keys[count] = ranks.TryGetValue(element, out int r) ? r : int.MaxValue;
+                found[count++] = element;
             }
         }
-        if (found.Count == 0) return null;
+        if (count == 0) return null;
 
-        var keyArray = keys.ToArray();
-        var elementArray = found.ToArray();
-        Array.Sort(keyArray, elementArray);
-        results!.Add(elementArray[0]);
-        for (int i = 1; i < elementArray.Length; i++)
+        Array.Sort(keys, found, 0, count);
+        results!.Add(found[0]);
+        for (int i = 1; i < count; i++)
         {
-            if (ReferenceEquals(elementArray[i], elementArray[i - 1])) continue;
+            if (ReferenceEquals(found[i], found[i - 1])) continue;
             // Equal ranks are the same element; an unranked element (int.MaxValue) cannot occur in an
             // up-to-date index, but keep each distinct one if it does.
-            if (keyArray[i] == keyArray[i - 1] && keyArray[i] != int.MaxValue) continue;
-            results.Add(elementArray[i]);
+            if (keys[i] == keys[i - 1] && keys[i] != int.MaxValue) continue;
+            results.Add(found[i]);
         }
         return null;
     }
