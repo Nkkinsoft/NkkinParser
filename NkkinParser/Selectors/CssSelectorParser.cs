@@ -301,17 +301,21 @@ public sealed class CssSelectorParser
 
                     // Optional case-insensitivity flag: [attr=value i] or [attr=value I]
                     while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
-                    bool caseInsensitive = false;
+                    bool caseInsensitive = false, flagged = false;
                     if (i < span.Length && (span[i] is 'i' or 'I' or 's' or 'S') &&
                         (i + 1 >= span.Length || char.IsWhiteSpace(span[i + 1]) || span[i + 1] == ']'))
                     {
                         caseInsensitive = span[i] is 'i' or 'I';
+                        flagged = true;
                         i++;
                         while (i < span.Length && char.IsWhiteSpace(span[i])) i++;
                     }
 
                     if (i >= span.Length || span[i] != ']') return null;
-                    attributes.Add(new AttributeFilter(attrName, val, op, caseInsensitive));
+                    attributes.Add(new AttributeFilter(attrName, val, op, caseInsensitive)
+                    {
+                        HtmlCaseInsensitive = !flagged && HtmlUtils.IsCaseInsensitiveAttributeValue(attrName),
+                    });
                     i++; // Skip ]
                 }
                 else return null;

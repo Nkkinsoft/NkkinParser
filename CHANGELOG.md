@@ -2,6 +2,22 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## 4.2.2
+
+Fixes and speed-ups on top of 4.2.1, with no API changes.
+
+### Fixed
+
+- Attribute selectors compare the values of the attributes HTML lists as case-insensitive (`type`, `lang`, `dir`, `rel`, `method`, `target`, `align`, ...) ASCII case-insensitively on HTML elements, as browsers do: `input[type=checkbox]` matches `type="Checkbox"` and `[lang|=en]` matches `lang="EN-gb"`. An explicit `s` flag keeps the comparison case-sensitive; other attributes and SVG/MathML elements are unchanged.
+- The `<meta charset>` prescan of byte input skips other tags with their attributes, as the standard's prescan does, so `<div title="<meta charset=iso-8859-2>">` no longer picks the encoding.
+
+### Performance
+
+- The whitespace pass after parsing keeps the content before the current node as it walks and reuses one look-ahead for a whole run of space-only text nodes, instead of searching backwards and forwards from every text node. Long runs of spaces at a block edge were quadratic: 20,000 `<span> </span> ` took 4.8 s and now take 4 ms, 20,000 nested `<i> ` 2.4 s → 4 ms; the sanitizer, which parses its input, gains the same. The tree is unchanged (checked against 4.2.1 on 163,000 inputs, each parsed as a document and as a fragment).
+- XPath sorts a large result into document order by walking the first node's tree and looks for other trees only when nodes are left over, instead of walking from every node up to its root: `//*[last()]` on 5,000 nested tables 296 ms → 2.7 ms. Ordinary pages are unchanged.
+- Indexed selector lists (`QuerySelectorAll(".a, .b", index)`) collect each branch's matches in document order and sort them on their integer positions, instead of a set plus a comparison sort that looked both positions up for every comparison: 414 µs → 68 µs on a 2,000-card page, with less memory. A list or selector with nothing to look up in the index (`[href]`, `*`) walks the document directly (176 µs → 124 µs).
+- `ScalingBenchmark` covers these cases.
+
 ## 4.2.1
 
 Fixes and speed-ups on top of 4.2.0, with no API changes.

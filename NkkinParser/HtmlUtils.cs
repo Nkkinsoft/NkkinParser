@@ -27,6 +27,18 @@ internal static class HtmlUtils
     public static string[] SplitClassList(string value) =>
         value.Split(HtmlWhitespace, StringSplitOptions.RemoveEmptyEntries);
 
+    // The attributes whose values attribute selectors compare ASCII case-insensitively on HTML elements
+    // (HTML standard, "case-sensitivity of selectors"), unless the selector has an explicit "s" flag.
+    private static readonly System.Collections.Frozen.FrozenSet<string> CaseInsensitiveAttributeValues =
+        System.Collections.Frozen.FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
+            "accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked", "clear", "codetype",
+            "color", "compact", "declare", "defer", "dir", "direction", "disabled", "enctype", "face", "frame",
+            "hreflang", "http-equiv", "lang", "language", "link", "media", "method", "multiple", "nohref", "noresize",
+            "noshade", "nowrap", "readonly", "rel", "rev", "rules", "scope", "scrolling", "selected", "shape", "target",
+            "text", "type", "valign", "valuetype", "vlink");
+
+    public static bool IsCaseInsensitiveAttributeValue(string name) => CaseInsensitiveAttributeValues.Contains(name);
+
     /// <summary>True if the whitespace-separated <paramref name="classList"/> contains <paramref name="cls"/> (allocation-free).</summary>
     public static bool ClassListContains(ReadOnlySpan<char> classList, ReadOnlySpan<char> cls, StringComparison comparison)
     {

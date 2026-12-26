@@ -330,40 +330,63 @@ internal static class XPathNodes
         var wanted = new HashSet<XNode>(nodes);
         bool attributes = false;
         foreach (var n in nodes) if (n.IsAttribute) { attributes = true; break; }
-        var roots = new List<Node>();
-        foreach (var n in nodes)
-        {
-            var root = Root(n.Node);
-            if (!roots.Contains(root)) roots.Add(root);
-        }
-
+        // Nearly always every node is in one tree: walk the first node's tree and stop there if that
+        // found them all. Only nodes from other trees (detached ones) look for their own roots; walking up
+        // from every node instead is quadratic on a deep tree.
+        var firstRoot = Root(nodes[0].Node);
         nodes.Clear();
-        foreach (var root in roots)
-        {
-            Node? node = root;
-            while (node != null)
-            {
-                var key = new XNode(node);
-                if (wanted.Contains(key)) nodes.Add(key);
-                if (attributes && node is Element element)
-                {
-                    var attrs = element.ReadAttributes;
-                    for (int i = 0; i < attrs.Count; i++)
-                    {
-                        var attribute = new XNode(element, i);
-                        if (wanted.Contains(attribute)) nodes.Add(attribute);
-                    }
-                }
+        CollectInOrder(firstRoot, wanted, attributes, nodes);
+        if (nodes.Count == wanted.Count) return;
 
-                Node? next = node.FirstChild;
-                if (next is null)
-                {
-                    while (!ReferenceEquals(node, root) && node!.NextSibling is null) node = node.Parent;
-                    if (node is null || ReferenceEquals(node, root)) break;
-                    next = node.NextSibling;
-                }
-                node = next;
+        var found = new HashSet<XNode>(nodes);
+        var rootOf = new Dictionary<Node, Node>(ReferenceEqualityComparer.Instance) { [firstRoot] = firstRoot };
+        var path = new List<Node>();
+        var roots = new List<Node>();
+        foreach (var n in wanted)
+        {
+            if (found.Contains(n)) continue;
+            path.Clear();
+            Node node = n.Node;
+            Node root;
+            while (true)
+            {
+                if (rootOf.TryGetValue(node, out var known)) { root = known; break; }
+                path.Add(node);
+                if (node.Parent is not { } parent) { root = node; break; }
+                node = parent;
             }
+            foreach (var visited in path) rootOf[visited] = root;
+            if (!ReferenceEquals(root, firstRoot) && !roots.Contains(root)) roots.Add(root);
+        }
+        foreach (var root in roots) CollectInOrder(root, wanted, attributes, nodes);
+    }
+
+    // Adds the members of `wanted` found in root's tree, in document order.
+    private static void CollectInOrder(Node root, HashSet<XNode> wanted, bool attributes, List<XNode> nodes)
+    {
+        Node? node = root;
+        while (node != null)
+        {
+            var key = new XNode(node);
+            if (wanted.Contains(key)) nodes.Add(key);
+            if (attributes && node is Element element)
+            {
+                var attrs = element.ReadAttributes;
+                for (int i = 0; i < attrs.Count; i++)
+                {
+                    var attribute = new XNode(element, i);
+                    if (wanted.Contains(attribute)) nodes.Add(attribute);
+                }
+            }
+
+            Node? next = node.FirstChild;
+            if (next is null)
+            {
+                while (!ReferenceEquals(node, root) && node!.NextSibling is null) node = node.Parent;
+                if (node is null || ReferenceEquals(node, root)) break;
+                next = node.NextSibling;
+            }
+            node = next;
         }
     }
 

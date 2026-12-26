@@ -383,7 +383,7 @@ var inside = template.QuerySelectorAll("li");      // template content is reacha
 | Kind | Supported |
 |---|---|
 | Simple | type, universal `*`, `#id`, `.class` |
-| Attributes | `[attr]`, `[attr=val]`, `[attr~=val]`, `[attr\|=val]`, `[attr^=val]`, `[attr$=val]`, `[attr*=val]`, `[attr!=val]`, and the case-insensitive flag `[attr=val i]` |
+| Attributes | `[attr]`, `[attr=val]`, `[attr~=val]`, `[attr\|=val]`, `[attr^=val]`, `[attr$=val]`, `[attr*=val]`, `[attr!=val]`, and the flags `[attr=val i]` (case-insensitive) and `[attr=val s]` (case-sensitive). As in browsers, the values of HTML's case-insensitive attributes (`type`, `lang`, `dir`, `rel`, `method`, ...) compare case-insensitively on HTML elements unless `s` is given |
 | Combinators | descendant (space), `>`, `+`, `~` |
 | Lists | `a, b, c` |
 | Structural pseudo-classes | `:first-child`, `:last-child`, `:only-child`, `:nth-child(an+b)`, `:nth-child(an+b of S)`, `:nth-last-child(an+b [of S])`, `:first-of-type`, `:last-of-type`, `:only-of-type`, `:nth-of-type(an+b)`, `:nth-last-of-type(an+b)`, `:empty`, `:root`, `:scope` |
