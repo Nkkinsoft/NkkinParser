@@ -94,4 +94,34 @@ public sealed class LinearWhitespaceAndSelectorCaseTests
             Assert.Same(expected.FirstOrDefault(), document.QuerySelector(selector, index));
         }
     }
+
+    [Fact]
+    public void XPathDocumentOrderStaysLinearOnDeepTrees()
+    {
+        // Sorting a large result set walked from every node up to its root: quadratic on a deep page
+        // (1.1 s for 8,000 nested tables).
+        const int depth = 20_000;
+        var document = HtmlParser.Parse(string.Concat(Enumerable.Repeat("<table><tr><td>", depth)) + "x");
+        var watch = Stopwatch.StartNew();
+        var last = document.SelectNodes("//*[last()]");
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
+        // html is the last child of the document, body of html; then every table, tbody, tr and td.
+        Assert.Equal(2 + depth * 4, last.Length);
+        Assert.Equal("html", ((Element)last[0]).TagName);
+    }
+
+    [Fact]
+    public void XPathUnionKeepsNodesFromSeveralTrees()
+    {
+        var document = HtmlParser.Parse("<p>1</p><p>2</p>");
+        var detached = new Element { TagName = "div" };
+        var others = new List<Element>();
+        for (int i = 0; i < 40; i++) { var p = new Element { TagName = "p" }; detached.AppendChild(p); others.Add(p); }
+        var union = NkkinParser.XPath.XPathExpression.Compile("$others | //p | $others")
+            .SelectNodes(document, new Dictionary<string, object?> { ["others"] = others.AsEnumerable().Reverse().Cast<Node>() });
+        Assert.Equal(42, union.Length);
+        var fromDetached = union.Where(n => n.Parent == detached).ToList();
+        Assert.Equal(others.Cast<Node>(), fromDetached);
+        Assert.Equal(document.QuerySelectorAll("p").Cast<Node>(), union.Where(n => n.Parent != detached));
+    }
 }
