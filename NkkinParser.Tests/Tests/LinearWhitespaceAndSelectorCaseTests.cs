@@ -60,6 +60,18 @@ public sealed class LinearWhitespaceAndSelectorCaseTests
     [InlineData("[title=hello]", "<p title=Hello>", false)]
     [InlineData("[href$='.PDF']", "<a href=a.pdf>", false)]
     [InlineData("[data-kind=x]", "<p data-kind=X>", false)]
+    // CSS case-insensitive flags and HTML's implicit comparison fold ASCII letters only.
+    [InlineData("[type='äbc']", "<input type='ÄBC'>", false)]
+    [InlineData("[type='Äbc']", "<input type='ÄBC'>", true)]
+    [InlineData("[type^='ä']", "<input type='ÄBC'>", false)]
+    [InlineData("[type$='äbc']", "<input type='ÄBC'>", false)]
+    [InlineData("[type*='äb']", "<input type='ÄBC'>", false)]
+    [InlineData("[type*='äb']", "<input type='Äb äB'>", true)]
+    [InlineData("[type~='äbc']", "<input type='ÄBC other'>", false)]
+    [InlineData("[type|='ä']", "<input type='Ä-thing'>", false)]
+    [InlineData("[type!='äbc']", "<input type='ÄBC'>", true)]
+    [InlineData("[title='äbc' i]", "<p title='ÄBC'>", false)]
+    [InlineData("[title='Äbc' i]", "<p title='ÄBC'>", true)]
     public void HtmlCaseInsensitiveAttributeValues(string selector, string html, bool matches)
     {
         var document = HtmlParser.Parse("<!DOCTYPE html><body>" + html);
@@ -67,6 +79,30 @@ public sealed class LinearWhitespaceAndSelectorCaseTests
         Assert.Equal(matches, document.QuerySelectorAll(selector).Contains(element));
         Assert.Equal(matches, element.Matches(selector));
         Assert.Equal(matches, document.QuerySelectorAll(selector, new DocumentIndex(document)).Contains(element));
+    }
+
+    [Fact]
+    public void AsciiAttributeSubstringFallbackMatchesIndependentScalarOracle()
+    {
+        static string Fold(string value) => new(value.Select(c => c is >= 'A' and <= 'Z' ? (char)(c + ('a' - 'A')) : c).ToArray());
+        var rng = new Random(4422);
+        const string alphabet = "AaBbZzÄäÉéΩωKKkß漢 -";
+        for (int i = 0; i < 4_000; i++)
+        {
+            var source = new string(Enumerable.Range(0, rng.Next(0, 80)).Select(_ => alphabet[rng.Next(alphabet.Length)]).ToArray());
+            var needle = i % 2 == 0 && source.Length > 0
+                ? source.Substring(rng.Next(source.Length))
+                : new string(Enumerable.Range(0, rng.Next(0, 10)).Select(_ => alphabet[rng.Next(alphabet.Length)]).ToArray());
+            Assert.Equal(Fold(source).Contains(Fold(needle), StringComparison.Ordinal), HtmlUtils.AttributeValueContains(source, needle, true));
+            Assert.Equal(Fold(source) == Fold(needle), HtmlUtils.AttributeValueEquals(source, needle, true));
+        }
+
+        // The first ordinal-ignore-case candidate is false. Then exercise the pooled KMP prefix
+        // table both with a later correct match and with only repeated Unicode false matches.
+        string longNeedle = new string('a', 160) + "ä";
+        string falseHit = new string('A', 160) + "Ä";
+        Assert.False(HtmlUtils.AttributeValueContains(string.Concat(Enumerable.Repeat(falseHit, 200)), longNeedle, true));
+        Assert.True(HtmlUtils.AttributeValueContains(falseHit + new string('A', 160) + "ä", longNeedle, true));
     }
 
     [Fact]

@@ -353,32 +353,31 @@ public sealed class CompiledSelector
             if (!attributes.TryGetSpan(attr.Name, out var val)) return false;
             if (attr.Operator == AttributeOperator.Exists) continue;
 
-            var cmp = attr.CaseInsensitive || (attr.HtmlCaseInsensitive && element.Namespace == ElementNamespace.Html)
-                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            bool asciiIgnoreCase = attr.CaseInsensitive || (attr.HtmlCaseInsensitive && element.Namespace == ElementNamespace.Html);
             ReadOnlySpan<char> expected = attr.Value;
             switch (attr.Operator)
             {
                 case AttributeOperator.Equals:
-                    if (!val.Equals(expected, cmp)) return false;
+                    if (!HtmlUtils.AttributeValueEquals(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.NotEquals:
-                    if (val.Equals(expected, cmp)) return false;
+                    if (HtmlUtils.AttributeValueEquals(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.StartsWith:
-                    if (expected.IsEmpty || !val.StartsWith(expected, cmp)) return false;
+                    if (expected.IsEmpty || !HtmlUtils.AttributeValueStartsWith(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.EndsWith:
-                    if (expected.IsEmpty || !val.EndsWith(expected, cmp)) return false;
+                    if (expected.IsEmpty || !HtmlUtils.AttributeValueEndsWith(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.Includes:
-                    if (!HtmlUtils.ClassListContains(val, expected, cmp)) return false;
+                    if (!HtmlUtils.AttributeWordContains(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.Substring:
-                    if (expected.IsEmpty || val.IndexOf(expected, cmp) < 0) return false;
+                    if (expected.IsEmpty || !HtmlUtils.AttributeValueContains(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.DashMatch:
-                    if (!val.Equals(expected, cmp) &&
-                        !(val.Length > expected.Length && val[expected.Length] == '-' && val.StartsWith(expected, cmp)))
+                    if (!HtmlUtils.AttributeValueEquals(val, expected, asciiIgnoreCase) &&
+                        !(val.Length > expected.Length && val[expected.Length] == '-' && HtmlUtils.AttributeValueStartsWith(val, expected, asciiIgnoreCase)))
                         return false;
                     break;
             }

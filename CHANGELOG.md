@@ -4,6 +4,8 @@ This project follows [Semantic Versioning](https://semver.org/). There were no t
 
 ## 4.2.2
 
+- Follow-up selector conformance: ASCII-only folding for case-insensitive attribute matches (including explicit `i` and the HTML defaults). Non-ASCII characters remain exact, and substring recovery after a Unicode false hit is linear and allocation-free for short patterns.
+
 Fixes and speed-ups on top of 4.2.1, with no API changes.
 
 ### Fixed
