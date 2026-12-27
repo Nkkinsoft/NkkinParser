@@ -126,10 +126,67 @@ public static class EncodingDetector
                 continue;
             }
 
+            // Any other tag is skipped with its attributes, as the standard's prescan does, so a
+            // "<meta" inside an attribute value (<div title="<meta charset=x>">) is not taken for one.
+            // "<!...>", "</...>" and "<?...>" that are not tags end at the next '>'.
+            int nameStart = pos + 1 < snippet.Length && snippet[pos + 1] == (byte)'/' ? pos + 2 : pos + 1;
+            if (nameStart < snippet.Length && IsAsciiLetter(snippet[nameStart]))
+            {
+                int end = SkipTag(snippet, nameStart);
+                if (end < 0) break;
+                pos = end + 1;
+                continue;
+            }
+            if (pos + 1 < snippet.Length && snippet[pos + 1] is (byte)'!' or (byte)'/' or (byte)'?')
+            {
+                int gt = snippet.Slice(pos + 1).IndexOf((byte)'>');
+                if (gt < 0) break;
+                pos = pos + 1 + gt + 1;
+                continue;
+            }
+
             pos++;
         }
 
         return Encoding.UTF8;
+    }
+
+    private static bool IsAsciiLetter(byte value) => (uint)((value | 0x20) - 'a') <= 'z' - 'a';
+
+    private static bool IsSpace(byte value) =>
+        value is (byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r' or (byte)'\f';
+
+    // From the first letter of a tag name, returns the offset of the '>' that ends the tag, reading
+    // attributes as the prescan's "get an attribute" does (a quote opens a value only after '='), or -1.
+    private static int SkipTag(ReadOnlySpan<byte> bytes, int i)
+    {
+        while (i < bytes.Length && !IsSpace(bytes[i]) && bytes[i] is not ((byte)'>' or (byte)'/')) i++;
+        while (i < bytes.Length)
+        {
+            byte b = bytes[i];
+            if (b == (byte)'>') return i;
+            if (IsSpace(b) || b == (byte)'/') { i++; continue; }
+
+            // Attribute name: a leading '=' belongs to it.
+            i++;
+            while (i < bytes.Length && !IsSpace(bytes[i]) && bytes[i] is not ((byte)'>' or (byte)'/' or (byte)'=')) i++;
+            while (i < bytes.Length && IsSpace(bytes[i])) i++;
+            if (i >= bytes.Length || bytes[i] != (byte)'=') continue;
+            i++;
+            while (i < bytes.Length && IsSpace(bytes[i])) i++;
+            if (i >= bytes.Length) return -1;
+            if (bytes[i] is (byte)'"' or (byte)'\'')
+            {
+                int close = bytes.Slice(i + 1).IndexOf(bytes[i]);
+                if (close < 0) return -1;
+                i += close + 2;
+            }
+            else
+            {
+                while (i < bytes.Length && !IsSpace(bytes[i]) && bytes[i] != (byte)'>') i++;
+            }
+        }
+        return -1;
     }
 
     private static bool IsMetaTagBoundary(byte value) =>

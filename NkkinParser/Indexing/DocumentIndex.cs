@@ -161,6 +161,9 @@ public sealed class DocumentIndex
 
     internal int GetRank(Element element) => Current.Ranks.TryGetValue(element, out int rank) ? rank : int.MaxValue;
 
+    // The document-order position of every indexed element (one snapshot, read once per query).
+    internal Dictionary<Element, int> Ranks => Current.Ranks;
+
     /// <summary>Gets the first element with the given id (as <c>getElementById</c> does).</summary>
     public bool TryGetById(string id, out Element? element)
     {

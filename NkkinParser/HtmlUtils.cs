@@ -27,6 +27,95 @@ internal static class HtmlUtils
     public static string[] SplitClassList(string value) =>
         value.Split(HtmlWhitespace, StringSplitOptions.RemoveEmptyEntries);
 
+    // The attributes whose values attribute selectors compare ASCII case-insensitively on HTML elements
+    // (HTML standard, "case-sensitivity of selectors"), unless the selector has an explicit "s" flag.
+    private static readonly System.Collections.Frozen.FrozenSet<string> CaseInsensitiveAttributeValues =
+        System.Collections.Frozen.FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
+            "accept", "accept-charset", "align", "alink", "axis", "bgcolor", "charset", "checked", "clear", "codetype",
+            "color", "compact", "declare", "defer", "dir", "direction", "disabled", "enctype", "face", "frame",
+            "hreflang", "http-equiv", "lang", "language", "link", "media", "method", "multiple", "nohref", "noresize",
+            "noshade", "nowrap", "readonly", "rel", "rev", "rules", "scope", "scrolling", "selected", "shape", "target",
+            "text", "type", "valign", "valuetype", "vlink");
+
+    public static bool IsCaseInsensitiveAttributeValue(string name) => CaseInsensitiveAttributeValues.Contains(name);
+
+    // CSS/HTML attribute-value comparison folds only ASCII A–Z. OrdinalIgnoreCase also
+    // folds non-ASCII letters, so it is not the correct final comparison for selectors.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static char FoldAscii(char c) => (uint)(c - 'A') <= 'Z' - 'A' ? (char)(c | 0x20) : c;
+
+    public static bool AttributeValueEquals(ReadOnlySpan<char> left, ReadOnlySpan<char> right, bool asciiIgnoreCase)
+    {
+        if (!asciiIgnoreCase) return left.SequenceEqual(right);
+        if (left.Length != right.Length) return false;
+        // Fast vectorized path for common ASCII values; exact UTF-16 comparison for other code units.
+        if (System.Text.Ascii.EqualsIgnoreCase(left, right)) return true;
+        for (int i = 0; i < left.Length; i++)
+            if (FoldAscii(left[i]) != FoldAscii(right[i])) return false;
+        return true;
+    }
+
+    public static bool AttributeValueStartsWith(ReadOnlySpan<char> value, ReadOnlySpan<char> prefix, bool asciiIgnoreCase) =>
+        value.Length >= prefix.Length && AttributeValueEquals(value[..prefix.Length], prefix, asciiIgnoreCase);
+
+    public static bool AttributeValueEndsWith(ReadOnlySpan<char> value, ReadOnlySpan<char> suffix, bool asciiIgnoreCase) =>
+        value.Length >= suffix.Length && AttributeValueEquals(value[^suffix.Length..], suffix, asciiIgnoreCase);
+
+    public static bool AttributeValueContains(ReadOnlySpan<char> value, ReadOnlySpan<char> needle, bool asciiIgnoreCase)
+    {
+        if (!asciiIgnoreCase) return value.IndexOf(needle, StringComparison.Ordinal) >= 0;
+        if (needle.IsEmpty) return true;
+        // OrdinalIgnoreCase is a fast superset of the ASCII-only search. Accept its first match
+        // only if it passes the exact comparison; a Unicode-only fold can otherwise be a false hit.
+        int first = value.IndexOf(needle, StringComparison.OrdinalIgnoreCase);
+        if (first < 0) return false;
+        if (AttributeValueEquals(value.Slice(first, needle.Length), needle, true)) return true;
+
+        // Rare Unicode false hit: continue with a linear KMP search, not repeated substring
+        // rescans that can go quadratic on long adversarial values.
+        int[]? rented = null;
+        Span<int> prefix = needle.Length <= 128 ? stackalloc int[needle.Length]
+            : (rented = ArrayPool<int>.Shared.Rent(needle.Length)).AsSpan(0, needle.Length);
+        try
+        {
+            prefix[0] = 0;
+            for (int i = 1, matched = 0; i < needle.Length; i++)
+            {
+                char c = FoldAscii(needle[i]);
+                while (matched > 0 && c != FoldAscii(needle[matched])) matched = prefix[matched - 1];
+                if (c == FoldAscii(needle[matched])) matched++;
+                prefix[i] = matched;
+            }
+            for (int i = first + 1, matched = 0; i < value.Length; i++)
+            {
+                char c = FoldAscii(value[i]);
+                while (matched > 0 && c != FoldAscii(needle[matched])) matched = prefix[matched - 1];
+                if (c == FoldAscii(needle[matched])) matched++;
+                if (matched == needle.Length) return true;
+            }
+            return false;
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<int>.Shared.Return(rented);
+        }
+    }
+
+    public static bool AttributeWordContains(ReadOnlySpan<char> value, ReadOnlySpan<char> word, bool asciiIgnoreCase)
+    {
+        if (!asciiIgnoreCase) return ClassListContains(value, word, StringComparison.Ordinal);
+        if (word.IsEmpty) return false;
+        int i = 0;
+        while (i < value.Length)
+        {
+            while (i < value.Length && IsHtmlSpace(value[i])) i++;
+            int start = i;
+            while (i < value.Length && !IsHtmlSpace(value[i])) i++;
+            if (i > start && AttributeValueEquals(value.Slice(start, i - start), word, true)) return true;
+        }
+        return false;
+    }
+
     /// <summary>True if the whitespace-separated <paramref name="classList"/> contains <paramref name="cls"/> (allocation-free).</summary>
     public static bool ClassListContains(ReadOnlySpan<char> classList, ReadOnlySpan<char> cls, StringComparison comparison)
     {

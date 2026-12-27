@@ -748,112 +748,122 @@ public sealed partial class HtmlParser : IDisposable
     // boundary ("a <b> b</b>") only the first stays. Iterative, like all tree walks.
     private static void TrimBlockEdgeWhitespace(Node root)
     {
+        // One document-order walk. `previous` is the content just before the current node on the same
+        // line: the nearest non-empty text or childless inline element, reached through inline elements
+        // (comments are looked through), or null at a block boundary (entering or leaving a non-inline
+        // element). Keeping it as the walk goes, rather than searching backwards from each text node,
+        // keeps the pass linear when many edge spaces are dropped in a row (<i> <i> <i> ...).
+        // A run of space-only text nodes (<b> </b><b> </b>...) all look ahead to the same content, so
+        // the forward scan of the first one hands its answer to the rest instead of each rescanning the run.
+        var lookahead = new InlineLookahead();
+        Node? previous = null;
         Node? node = root.FirstChild;
-        while (node != null && node != root)
+        while (node is not null)
         {
-            if (node is Element pe && IsWhitespacePreserving(pe))
+            Node? next = node.NextSibling;
+            Node? parent = node.Parent;
+            Node? child = null;
+
+            if (node is Element element)
             {
-                node = NextAfter(node, root);
-                continue;
+                bool inline = IsInlineElement(element.TagName);
+                if (!inline) previous = null;
+                // Whitespace-preserving elements (pre, textarea, script, ...) are never inline, and their text is kept as is.
+                if (!IsWhitespacePreserving(element) && element.FirstChild is { } first) child = first;
+                else if (inline) previous = element; // a childless inline element (img, input, an empty span)
             }
-            if (node is Text t && t.Parent is Element p && !IsWhitespacePreserving(p))
+            else if (node is Text t && parent is Element)
             {
                 var data = t.Data;
-                bool startEdge = data.Length > 0 && data[0] == ' '
-                    && (PreviousInlineContent(t) is not { } before || (before is Text bt && bt.Data[^1] == ' '));
-                bool endEdge = data.Length > 0 && data[^1] == ' ' && NextInlineContent(t) is null;
-                if (startEdge || endEdge)
+                if (data.Length > 0)
                 {
-                    int s = startEdge ? 1 : 0;
-                    int e = Math.Max(s, data.Length - (endEdge ? 1 : 0));
-                    data = data.Substring(s, e - s);
-                    if (data.Length == 0)
+                    bool startEdge = data[0] == ' ' && (previous is null || (previous is Text bt && bt.Data[^1] == ' '));
+                    bool endEdge = data[^1] == ' ' && lookahead.NextInlineContent(t) is null;
+                    if (startEdge || endEdge)
                     {
-                        var next = NextAfter(t, root);
-                        t.Detach();
-                        node = next;
+                        int s = startEdge ? 1 : 0;
+                        int e = Math.Max(s, data.Length - (endEdge ? 1 : 0));
+                        data = data.Substring(s, e - s);
+                        if (data.Length == 0) t.Detach();
+                        else t.Data = data;
+                    }
+                    if (data.Length > 0) previous = t;
+                }
+            }
+
+            if (child is not null)
+            {
+                node = child;
+                continue;
+            }
+
+            // Leave the node, then every ancestor that has no next sibling, up to the root.
+            node = next;
+            while (node is null && parent is not null && !ReferenceEquals(parent, root))
+            {
+                if (parent is Element left)
+                {
+                    if (!IsInlineElement(left.TagName)) previous = null;
+                    else if (left.FirstChild is null) previous = left; // its text was all dropped
+                }
+                node = parent.NextSibling;
+                parent = parent.Parent;
+            }
+        }
+    }
+
+    // The content just after `node` on the same line, the forward counterpart of `previous` in
+    // TrimBlockEdgeWhitespace. A space-only text node
+    // is looked through too: it has not been trimmed yet, and it keeps its space only when content follows.
+    //
+    // The answer for a node equals the answer for the first space-only text node its scan passes (the
+    // scan simply carries on from there), so one scan answers for every space-only text node it passes.
+    // TrimBlockEdgeWhitespace asks in document order and only changes nodes before the one it asks
+    // about, so those answers stay valid until the pass reaches each of those nodes.
+    private sealed class InlineLookahead
+    {
+        // How many of the space-only text nodes the last scan passed have not been asked about yet, and
+        // what that scan found. The scan visits every node between its start and where it stops, so the
+        // text nodes the pass asks about next are exactly those, in the same order.
+        private int _remaining;
+        private Node? _result;
+
+        public Node? NextInlineContent(Text node)
+        {
+            if (_remaining > 0)
+            {
+                _remaining--;
+                if (node.Data.AsSpan().IndexOfAnyExcept(' ') < 0) return _result;
+                _remaining = 0; // not a node the scan passed: scan from it instead
+            }
+
+            Node n = node;
+            while (true)
+            {
+                Node? sibling = n.NextSibling;
+                if (sibling is null)
+                {
+                    if (n.Parent is Element { } parent && IsInlineElement(parent.TagName)) { n = parent; continue; }
+                    return _result = null;
+                }
+                n = sibling;
+                while (true)
+                {
+                    if (n is Text text)
+                    {
+                        if (text.Data.AsSpan().IndexOfAnyExcept(' ') >= 0) return _result = text;
+                        if (text.Data.Length > 0) _remaining++; // an empty one is never asked about
+                        break;
+                    }
+                    if (n is Element element)
+                    {
+                        if (!IsInlineElement(element.TagName)) return _result = null;
+                        if (element.FirstChild is not { } first) return _result = element;
+                        n = first;
                         continue;
                     }
-                    t.Data = data;
-                }
-            }
-
-            node = node.FirstChild ?? NextAfter(node, root);
-        }
-    }
-
-    // The next node in document order after `node`'s subtree, staying inside `root`.
-    private static Node? NextAfter(Node node, Node root)
-    {
-        for (Node? n = node; n != null && n != root; n = n.Parent)
-            if (n.NextSibling != null) return n.NextSibling;
-        return null;
-    }
-
-    // The content just before `node` on the same line: the nearest non-empty text or childless inline
-    // element (img, input, an empty span), reached through inline elements in both directions; null at
-    // a block boundary (the start of a block parent, or a non-inline element such as <br> or <div>).
-    // Comments are looked through.
-    private static Node? PreviousInlineContent(Node node)
-    {
-        Node n = node;
-        while (true)
-        {
-            Node? sibling = n.PreviousSibling;
-            if (sibling is null)
-            {
-                if (n.Parent is Element { } parent && IsInlineElement(parent.TagName)) { n = parent; continue; }
-                return null;
-            }
-            n = sibling;
-            while (true)
-            {
-                if (n is Text text)
-                {
-                    if (text.Data.Length > 0) return text;
                     break;
                 }
-                if (n is Element element)
-                {
-                    if (!IsInlineElement(element.TagName)) return null;
-                    if (element.LastChild is not { } last) return element; // img, input, an empty span
-                    n = last;
-                    continue;
-                }
-                break; // comment or processing instruction: look before it
-            }
-        }
-    }
-
-    // The content just after `node` on the same line; see PreviousInlineContent. A space-only text node
-    // is looked through too: it has not been trimmed yet, and it keeps its space only when content follows.
-    private static Node? NextInlineContent(Node node)
-    {
-        Node n = node;
-        while (true)
-        {
-            Node? sibling = n.NextSibling;
-            if (sibling is null)
-            {
-                if (n.Parent is Element { } parent && IsInlineElement(parent.TagName)) { n = parent; continue; }
-                return null;
-            }
-            n = sibling;
-            while (true)
-            {
-                if (n is Text text)
-                {
-                    if (text.Data.AsSpan().IndexOfAnyExcept(' ') >= 0) return text;
-                    break;
-                }
-                if (n is Element element)
-                {
-                    if (!IsInlineElement(element.TagName)) return null;
-                    if (element.FirstChild is not { } first) return element;
-                    n = first;
-                    continue;
-                }
-                break;
             }
         }
     }

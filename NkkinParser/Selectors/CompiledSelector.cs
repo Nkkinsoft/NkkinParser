@@ -91,6 +91,8 @@ public sealed class CompiledSelector
 
         if (_roots.Length == 1)
         {
+            // Nothing to narrow by (no id, class or tag): the plain walk is cheaper than enumerating the index.
+            if (!HasIndexKey(_roots[0])) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
             foreach (var element in GetCandidates(_roots[0], index))
             {
                 if (ReferenceEquals(element, exclude) || !MatchesInternal(element, _roots[0], scope: null, context: context)) continue;
@@ -102,50 +104,69 @@ public sealed class CompiledSelector
 
         // Several branches can match the same element, and the union must be in document order
         // whatever the branch order. Gathering candidates through the index only pays off when the
-        // branches are selective; if together they touch more than a quarter of the elements, a
-        // single document-order walk is cheaper than a de-dupe set plus sorting.
+        // branches are selective; if together they touch more than a quarter of the elements, or a
+        // branch has nothing to narrow by, a single document-order walk is cheaper.
         long candidates = 0;
-        foreach (var branch in _roots) candidates += EstimateCandidates(branch, index);
-        if (candidates > index.ElementCount / 4) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
-
-        var seen = new HashSet<Element>();
         foreach (var branch in _roots)
         {
-            foreach (var element in GetCandidates(branch, index))
-            {
-                if (!ReferenceEquals(element, exclude) && MatchesInternal(element, branch, scope: null, context: context))
-                    seen.Add(element);
-            }
+            if (!HasIndexKey(branch)) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
+            candidates += EstimateCandidates(branch, index);
         }
-        if (seen.Count == 0) return null;
+        if (candidates > index.ElementCount / 4) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
 
-        if (seen.Count == 1)
-        {
-            foreach (var only in seen)
-            {
-                if (firstOnly) return only;
-                results!.Add(only);
-                return null;
-            }
-        }
-
+        // Each branch's candidates come from the index in document order, so its matches do too:
+        // the first match of each branch is enough for QuerySelector, and the union is a sort of
+        // (rank, element) pairs on the integer rank with duplicates (same rank) dropped.
+        var ranks = index.Ranks;
         if (firstOnly)
         {
             Element? best = null;
             int bestRank = int.MaxValue;
-            foreach (var element in seen)
+            foreach (var branch in _roots)
             {
-                int rank = index.GetRank(element);
-                if (rank < bestRank) { bestRank = rank; best = element; }
+                foreach (var element in GetCandidates(branch, index))
+                {
+                    if (ReferenceEquals(element, exclude) || !MatchesInternal(element, branch, scope: null, context: context)) continue;
+                    int rank = ranks.TryGetValue(element, out int r) ? r : int.MaxValue;
+                    if (rank < bestRank) { bestRank = rank; best = element; }
+                    break;
+                }
             }
             return best;
         }
 
-        var ordered = new Element[seen.Count];
-        seen.CopyTo(ordered);
-        Array.Sort(ordered, (a, b) => index.GetRank(a).CompareTo(index.GetRank(b)));
-        results!.AddRange(ordered);
+        // At most `candidates` matches: one pair of arrays, sorted in place on the integer ranks.
+        var keys = new int[candidates];
+        var found = new Element[candidates];
+        int count = 0;
+        foreach (var branch in _roots)
+        {
+            foreach (var element in GetCandidates(branch, index))
+            {
+                if (ReferenceEquals(element, exclude) || !MatchesInternal(element, branch, scope: null, context: context)) continue;
+                keys[count] = ranks.TryGetValue(element, out int r) ? r : int.MaxValue;
+                found[count++] = element;
+            }
+        }
+        if (count == 0) return null;
+
+        Array.Sort(keys, found, 0, count);
+        results!.Add(found[0]);
+        for (int i = 1; i < count; i++)
+        {
+            if (ReferenceEquals(found[i], found[i - 1])) continue;
+            // Equal ranks are the same element; an unranked element (int.MaxValue) cannot occur in an
+            // up-to-date index, but keep each distinct one if it does.
+            if (keys[i] == keys[i - 1] && keys[i] != int.MaxValue) continue;
+            results.Add(found[i]);
+        }
         return null;
+    }
+
+    private static bool HasIndexKey(Selector branch)
+    {
+        var c = branch.Compound;
+        return !string.IsNullOrEmpty(c.Id) || c.Classes.Length > 0 || (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*");
     }
 
     // One document-order walk testing every branch: no candidate lists, no de-dupe set, and no
@@ -332,31 +353,31 @@ public sealed class CompiledSelector
             if (!attributes.TryGetSpan(attr.Name, out var val)) return false;
             if (attr.Operator == AttributeOperator.Exists) continue;
 
-            var cmp = attr.CaseInsensitive ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            bool asciiIgnoreCase = attr.CaseInsensitive || (attr.HtmlCaseInsensitive && element.Namespace == ElementNamespace.Html);
             ReadOnlySpan<char> expected = attr.Value;
             switch (attr.Operator)
             {
                 case AttributeOperator.Equals:
-                    if (!val.Equals(expected, cmp)) return false;
+                    if (!HtmlUtils.AttributeValueEquals(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.NotEquals:
-                    if (val.Equals(expected, cmp)) return false;
+                    if (HtmlUtils.AttributeValueEquals(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.StartsWith:
-                    if (expected.IsEmpty || !val.StartsWith(expected, cmp)) return false;
+                    if (expected.IsEmpty || !HtmlUtils.AttributeValueStartsWith(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.EndsWith:
-                    if (expected.IsEmpty || !val.EndsWith(expected, cmp)) return false;
+                    if (expected.IsEmpty || !HtmlUtils.AttributeValueEndsWith(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.Includes:
-                    if (!HtmlUtils.ClassListContains(val, expected, cmp)) return false;
+                    if (!HtmlUtils.AttributeWordContains(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.Substring:
-                    if (expected.IsEmpty || val.IndexOf(expected, cmp) < 0) return false;
+                    if (expected.IsEmpty || !HtmlUtils.AttributeValueContains(val, expected, asciiIgnoreCase)) return false;
                     break;
                 case AttributeOperator.DashMatch:
-                    if (!val.Equals(expected, cmp) &&
-                        !(val.Length > expected.Length && val[expected.Length] == '-' && val.StartsWith(expected, cmp)))
+                    if (!HtmlUtils.AttributeValueEquals(val, expected, asciiIgnoreCase) &&
+                        !(val.Length > expected.Length && val[expected.Length] == '-' && HtmlUtils.AttributeValueStartsWith(val, expected, asciiIgnoreCase)))
                         return false;
                     break;
             }
