@@ -220,7 +220,10 @@ public class DomHelpersTests
         var p = HtmlParser.Parse("<p class='a'>x</p>").QuerySelector("p")!;
         Assert.True(p.ToggleClass("b"));
         Assert.Equal("a b", p.ClassName);
+        Assert.True(p.ToggleClass("A")); // a different class: names compare exactly, as classList does
+        Assert.Equal("a b A", p.ClassName);
         Assert.False(p.ToggleClass("A"));
+        Assert.False(p.ToggleClass("a"));
         Assert.Equal("b", p.ClassName);
         Assert.True(p.ToggleClass("b", force: true));
         Assert.Equal("b", p.ClassName);

@@ -118,11 +118,11 @@ public class AuditEnhancementTests
     }
 
     [Fact]
-    public void Dom_ClassListIsCaseInsensitive_AndInsertAdjacentTextChecksParentElement()
+    public void Dom_ClassListIsCaseSensitive_AndInsertAdjacentTextChecksParentElement()
     {
-        var doc = HtmlParser.Parse("<!DOCTYPE html><html><body><div class='Foo foo BAR'></div></body></html>");
+        var doc = HtmlParser.Parse("<!DOCTYPE html><html><body><div class='Foo foo BAR foo'></div></body></html>");
         var div = doc.QuerySelector("div")!;
-        Assert.Equal(["Foo", "BAR"], div.ClassList);
+        Assert.Equal(["Foo", "foo", "BAR"], div.ClassList);
 
         doc.DocumentElement!.InsertAdjacentText(AdjacentPosition.BeforeBegin, "should-not-insert");
         Assert.DoesNotContain(doc.ChildNodes, n => n is Text);

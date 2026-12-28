@@ -483,7 +483,7 @@ internal sealed class StreamQueryEngine
         parent.AppendChildUnchecked(element);
 
         int matchIndex = -1;
-        if (_templates == 0 && _selector.Matches(element))
+        if (_templates == 0 && _selector.Matches(element, _quirks == true))
         {
             matchIndex = _matches++;
             if (_onStart is not null && !_onStart(element)) _stopped = true;

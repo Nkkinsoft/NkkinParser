@@ -89,8 +89,6 @@ public static class DocumentExtensions
     {
         ArgumentNullException.ThrowIfNull(element);
         ArgumentNullException.ThrowIfNull(selector);
-        for (Element? e = element; e != null; e = e.Parent as Element)
-            if (selector.MatchesScoped(e, element)) return e;
-        return null;
+        return selector.Closest(element);
     }
 }

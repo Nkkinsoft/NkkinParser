@@ -16,6 +16,9 @@ public sealed class CompiledSelector
     // The subject (rightmost) tag of each branch, or null when the branch accepts any tag: checked
     // before a branch is tried, so a list such as "h1, h2, h3" costs a few string compares per element.
     private readonly string?[] _subjectTags;
+    // Whether any branch (or selector list inside :is/:not/:has/...) has a class or id: only then does
+    // matching need the document's quirks mode, where those compare ASCII case-insensitively.
+    private readonly bool _usesClassOrId;
 
     /// <summary>Parses <paramref name="selector"/> (a comma-separated selector list).</summary>
     public CompiledSelector(string selector) : this(CssSelectorParser.ParseList(selector.AsSpan()))
@@ -30,10 +33,54 @@ public sealed class CompiledSelector
     {
         _roots = roots;
         _cachePositions = UsesSiblingPositions(roots);
+        _usesClassOrId = UsesClassOrId(roots);
         _subjectTags = new string?[roots.Length];
         for (int i = 0; i < roots.Length; i++)
             _subjectTags[i] = roots[i].Compound.TagName is { Length: > 0 } tag && tag != "*" ? tag : null;
     }
+
+    private static bool UsesClassOrId(Selector[] roots)
+    {
+        foreach (var root in roots)
+        {
+            for (Selector? branch = root; branch is not null; branch = branch.Next)
+            {
+                var compound = branch.Compound;
+                if (compound.Classes.Length > 0 || !string.IsNullOrEmpty(compound.Id)) return true;
+                foreach (var attr in compound.Attributes)
+                    if (attr.IdSelector) return true;
+                foreach (var pc in compound.PseudoClasses)
+                    if (pc.InnerSelectors is { } inner && UsesClassOrId(inner)) return true;
+            }
+        }
+        return false;
+    }
+
+    // Class and id selectors compare ASCII case-insensitively in a quirks-mode document (no or an old
+    // DOCTYPE) and exactly otherwise, as in browsers. An element outside any document is in no-quirks mode.
+    private bool InQuirksDocument(Node node) => _usesClassOrId && node.OwnerDocument is { IsQuirksMode: true };
+
+    // A query-local context when the query needs one: for sibling positions, or to carry quirks mode.
+    // Without sibling positions the context holds nothing but the mode, so one shared instance does.
+    private MatchContext? NewContext(bool quirks) =>
+        _cachePositions ? new MatchContext { Mode = quirks ? QuirksMode.Quirks : QuirksMode.NoQuirks }
+        : quirks ? MatchContext.QuirksOnly : null;
+
+    // For a single match (Element.Matches): the mode is looked up only if a class or id differs from the
+    // selector's in ASCII case alone, which is rare, instead of walking to the document on every call.
+    private MatchContext? NewLazyContext() =>
+        !_usesClassOrId ? NewContext(false)
+        : _cachePositions ? new MatchContext { Mode = QuirksMode.Unknown } : MatchContext.UnknownOnly;
+
+    private enum QuirksMode : byte { NoQuirks, Quirks, Unknown }
+
+    // True if `element`'s document is in quirks mode, as far as matching needs to know.
+    private static bool IsQuirks(Element element, MatchContext? context) => context?.Mode switch
+    {
+        QuirksMode.Quirks => true,
+        QuirksMode.Unknown => element.OwnerDocument is { IsQuirksMode: true },
+        _ => false,
+    };
 
     private static bool UsesSiblingPositions(Selector[] roots)
     {
@@ -77,7 +124,10 @@ public sealed class CompiledSelector
         Collect(scope, null, exclude: scope, results: null, firstOnly: true);
 
     /// <summary>True if <paramref name="element"/> matches any branch of the selector list.</summary>
-    public bool Matches(Element element) => MatchesAny(element, scope: null);
+    public bool Matches(Element element) => MatchesAny(element, scope: null, NewLazyContext());
+
+    // For matchers that know the mode themselves (the streaming query builds elements outside a document).
+    internal bool Matches(Element element, bool quirks) => MatchesAny(element, scope: null, NewContext(quirks && _usesClassOrId));
 
     private Element? Collect(Element? root, DocumentIndex? index, Element? exclude, ImmutableArray<Element>.Builder? results, bool firstOnly)
     {
@@ -86,13 +136,13 @@ public sealed class CompiledSelector
             index = null;
 
         // The cursor belongs to this query, not to the globally reusable CompiledSelector.
-        MatchContext? context = _cachePositions ? new MatchContext() : null;
+        MatchContext? context = NewContext(InQuirksDocument(root));
         if (index is null) return WalkAll(root, exclude, results, firstOnly, context);
 
         if (_roots.Length == 1)
         {
             // Nothing to narrow by (no id, class or tag): the plain walk is cheaper than enumerating the index.
-            if (!HasIndexKey(_roots[0])) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
+            if (!HasIndexKey(_roots[0], index)) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
             foreach (var element in GetCandidates(_roots[0], index))
             {
                 if (ReferenceEquals(element, exclude) || !MatchesInternal(element, _roots[0], scope: null, context: context)) continue;
@@ -109,7 +159,7 @@ public sealed class CompiledSelector
         long candidates = 0;
         foreach (var branch in _roots)
         {
-            if (!HasIndexKey(branch)) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
+            if (!HasIndexKey(branch, index)) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
             candidates += EstimateCandidates(branch, index);
         }
         if (candidates > index.ElementCount / 4) return WalkAll(index.DocumentElement ?? root, exclude, results, firstOnly, context);
@@ -163,11 +213,14 @@ public sealed class CompiledSelector
         return null;
     }
 
-    private static bool HasIndexKey(Selector branch)
+    private static bool HasIndexKey(Selector branch, DocumentIndex index)
     {
         var c = branch.Compound;
-        return !string.IsNullOrEmpty(c.Id) || c.Classes.Length > 0 || (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*");
+        return UsesIdKey(c, index) || c.Classes.Length > 0 || (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*");
     }
+
+    private static bool UsesIdKey(CompoundSelector c, DocumentIndex index) =>
+        !string.IsNullOrEmpty(c.Id) && index.IdLookupIsExactForSelectors;
 
     // One document-order walk testing every branch: no candidate lists, no de-dupe set, and no
     // traversal stack (it follows parent/sibling links), so wide documents cost nothing extra.
@@ -221,7 +274,7 @@ public sealed class CompiledSelector
     private static int EstimateCandidates(Selector root, DocumentIndex index)
     {
         var c = root.Compound;
-        if (!string.IsNullOrEmpty(c.Id)) return index.GetAllById(c.Id).Length;
+        if (UsesIdKey(c, index)) return index.GetAllById(c.Id).Length;
         if (c.Classes.Length > 0) return RarestClassCandidates(c.Classes, index).Length;
         if (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*") return index.GetTagCandidates(c.TagName).Length;
         return index.ElementCount;
@@ -230,7 +283,7 @@ public sealed class CompiledSelector
     private static IEnumerable<Element> GetCandidates(Selector root, DocumentIndex index)
     {
         var c = root.Compound;
-        if (!string.IsNullOrEmpty(c.Id)) return index.GetAllById(c.Id);
+        if (UsesIdKey(c, index)) return index.GetAllById(c.Id);
         if (c.Classes.Length > 0) return RarestClassCandidates(c.Classes, index);
         if (!string.IsNullOrEmpty(c.TagName) && c.TagName != "*") return index.GetTagCandidates(c.TagName);
 
@@ -258,9 +311,21 @@ public sealed class CompiledSelector
         }
     }
 
-    internal bool MatchesScoped(Element element, Element scope) => MatchesAny(element, scope);
+    internal bool MatchesScoped(Element element, Element scope) => MatchesAny(element, scope, NewLazyContext());
 
-    internal bool MatchesWithScope(Element element, Element? scope) => MatchesAny(element, scope);
+    // Element.Closest: the mode is looked up once for the whole walk up the ancestors.
+    internal Element? Closest(Element element)
+    {
+        var context = NewContext(InQuirksDocument(element));
+        for (Element? e = element; e != null; e = e.Parent as Element)
+            if (MatchesAny(e, element, context)) return e;
+        return null;
+    }
+
+    // A matcher that tests many elements of one tree: build the context once and pass it to every call.
+    internal object? CreateMatchState(Node node) => NewContext(InQuirksDocument(node));
+
+    internal bool MatchesWithScope(Element element, Element? scope, object? state) => MatchesAny(element, scope, (MatchContext?)state);
 
     // Element queries bind :scope to the element they run on (exclude is that element); document
     // queries leave it null, where :scope means the root element.
@@ -335,8 +400,10 @@ public sealed class CompiledSelector
 
         var attributes = element.ReadAttributes;
 
+        // An exact match settles a class or id; a match in ASCII case alone needs quirks mode.
         if (!string.IsNullOrEmpty(compound.Id) &&
-            !(attributes.TryGetSpan("id", out var id) && id.SequenceEqual(compound.Id)))
+            !(attributes.TryGetSpan("id", out var id) &&
+              (id.SequenceEqual(compound.Id) || (HtmlUtils.AttributeValueEquals(id, compound.Id, true) && IsQuirks(element, context)))))
             return false;
 
         if (compound.Classes.Length > 0)
@@ -344,7 +411,9 @@ public sealed class CompiledSelector
             if (!attributes.TryGetSpan("class", out var elementClass) || elementClass.IsEmpty) return false;
             foreach (var cls in compound.Classes)
             {
-                if (!HtmlUtils.ClassListContains(elementClass, cls, StringComparison.OrdinalIgnoreCase)) return false;
+                if (!HtmlUtils.ClassListContains(elementClass, cls, StringComparison.Ordinal) &&
+                    !(HtmlUtils.AttributeWordContains(elementClass, cls, true) && IsQuirks(element, context)))
+                    return false;
             }
         }
 
@@ -353,6 +422,12 @@ public sealed class CompiledSelector
             if (!attributes.TryGetSpan(attr.Name, out var val)) return false;
             if (attr.Operator == AttributeOperator.Exists) continue;
 
+            if (attr.IdSelector) // a second #id in the compound
+            {
+                if (!val.SequenceEqual(attr.Value) && !(HtmlUtils.AttributeValueEquals(val, attr.Value, true) && IsQuirks(element, context)))
+                    return false;
+                continue;
+            }
             bool asciiIgnoreCase = attr.CaseInsensitive || (attr.HtmlCaseInsensitive && element.Namespace == ElementNamespace.Html);
             ReadOnlySpan<char> expected = attr.Value;
             switch (attr.Operator)
@@ -644,6 +719,14 @@ public sealed class CompiledSelector
 
     private sealed class MatchContext
     {
+        // Whether the document is in quirks mode, where class and id selectors compare ASCII
+        // case-insensitively, or Unknown when it is looked up only if a comparison needs it.
+        public QuirksMode Mode { get; init; }
+
+        // Shared by queries that use no sibling positions: GetPosition is never called on them.
+        public static readonly MatchContext QuirksOnly = new() { Mode = QuirksMode.Quirks };
+        public static readonly MatchContext UnknownOnly = new() { Mode = QuirksMode.Unknown };
+
         private const int MaxSavedCursors = 256;
         private Node? _parent;
         private string? _tag;

@@ -5,9 +5,10 @@ namespace NkkinParser.Indexing;
 
 /// <summary>
 /// Precomputed id/class/tag lookups for one document, built by a single walk. Build one per
-/// document and reuse it across repeated queries. Class and tag lookups are case-insensitive,
-/// matching how the selector engine compares them, so results never depend on whether an index
-/// was supplied. The snapshot is rebuilt lazily on the first lookup after a DOM edit.
+/// document and reuse it across repeated queries. Selector results never depend on whether an index
+/// was supplied. Tag names are looked up case-insensitively and ids exactly (as <c>getElementById</c>
+/// does); classes exactly, or ASCII case-insensitively when the document is in quirks mode, as class
+/// selectors and <c>getElementsByClassName</c> compare them in browsers. The snapshot is rebuilt lazily on the first lookup after a DOM edit.
 /// Concurrent reads of an unchanged document are supported; do not mutate a document while querying it.
 /// </summary>
 public sealed class DocumentIndex
@@ -18,7 +19,8 @@ public sealed class DocumentIndex
         FrozenDictionary<string, ImmutableArray<Element>> Ids,
         FrozenDictionary<string, ImmutableArray<Element>> Classes,
         FrozenDictionary<string, ImmutableArray<Element>> Tags,
-        Dictionary<Element, int> Ranks);
+        Dictionary<Element, int> Ranks,
+        bool Quirks);
 
     private Snapshot _snapshot;
     private readonly object _refreshGate = new();
@@ -58,20 +60,22 @@ public sealed class DocumentIndex
     private static Snapshot BuildSnapshot(Document document)
     {
         var idsBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.Ordinal);
-        var classesBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.OrdinalIgnoreCase);
+        // In quirks mode, classes are keyed with ASCII letters lower-cased (see Key).
+        bool quirks = document.IsQuirksMode;
+        var classesBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.Ordinal);
         var tagsBuilder = new Dictionary<string, ImmutableArray<Element>.Builder>(StringComparer.OrdinalIgnoreCase);
         var ranks = new Dictionary<Element, int>();
 
         long version = document.IndexVersion;
         var stamp = new IndexStamp();
-        Index(document.DocumentElement, idsBuilder, classesBuilder, tagsBuilder, ranks, stamp);
+        Index(document.DocumentElement, idsBuilder, classesBuilder, tagsBuilder, ranks, stamp, quirks);
         document.LatestIndexStamp = stamp;
 
         return new Snapshot(version,
             idsBuilder.ToFrozenDictionary(kvp => kvp.Key, kvp => kvp.Value.DrainToImmutable(), StringComparer.Ordinal),
-            classesBuilder.ToFrozenDictionary(kvp => kvp.Key, kvp => kvp.Value.DrainToImmutable(), StringComparer.OrdinalIgnoreCase),
+            classesBuilder.ToFrozenDictionary(kvp => kvp.Key, kvp => kvp.Value.DrainToImmutable(), StringComparer.Ordinal),
             tagsBuilder.ToFrozenDictionary(kvp => kvp.Key, kvp => kvp.Value.DrainToImmutable(), StringComparer.OrdinalIgnoreCase),
-            ranks);
+            ranks, quirks);
     }
 
     private static void Index(
@@ -80,7 +84,8 @@ public sealed class DocumentIndex
         Dictionary<string, ImmutableArray<Element>.Builder> classesBuilder,
         Dictionary<string, ImmutableArray<Element>.Builder> tagsBuilder,
         Dictionary<Element, int> ranks,
-        IndexStamp stamp)
+        IndexStamp stamp,
+        bool quirks)
     {
         if (element is null) return;
 
@@ -92,7 +97,7 @@ public sealed class DocumentIndex
         while (pending.Count > 0)
         {
             var current = pending.Pop();
-            IndexElement(current, idLookup, classLookup, tagsBuilder, ranks, stamp);
+            IndexElement(current, idLookup, classLookup, tagsBuilder, ranks, stamp, quirks);
             if (current.IsTemplate) continue; // template content is inert
 
             for (var child = current.LastChild; child is not null; child = child.PreviousSibling)
@@ -108,14 +113,15 @@ public sealed class DocumentIndex
         Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> classesLookup,
         Dictionary<string, ImmutableArray<Element>.Builder> tagsBuilder,
         Dictionary<Element, int> ranks,
-        IndexStamp stamp)
+        IndexStamp stamp,
+        bool quirks)
     {
         ranks[element] = ranks.Count;
         element.IndexStamp = stamp;
         var attributes = element.ReadAttributes;
 
         if (attributes.TryGetSpan("id", out var id) && !id.IsEmpty)
-            AddSpan(idsLookup, id, element);
+            AddSpan(idsLookup, id, element, quirks: false); // ids are looked up exactly, as getElementById does
 
         if (attributes.TryGetSpan("class", out var cls) && !cls.IsEmpty)
         {
@@ -125,7 +131,7 @@ public sealed class DocumentIndex
                 while (i < cls.Length && HtmlUtils.IsHtmlSpace(cls[i])) i++;
                 int start = i;
                 while (i < cls.Length && !HtmlUtils.IsHtmlSpace(cls[i])) i++;
-                if (i > start) AddSpan(classesLookup, cls.Slice(start, i - start), element);
+                if (i > start) AddSpan(classesLookup, cls.Slice(start, i - start), element, quirks);
             }
         }
 
@@ -150,6 +156,24 @@ public sealed class DocumentIndex
     private static void AddSpan(
         Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> lookup,
         ReadOnlySpan<char> key,
+        Element element,
+        bool quirks)
+    {
+        if (!quirks || !HasAsciiUpper(key))
+        {
+            AddKey(lookup, key, element);
+            return;
+        }
+        char[]? rented = null;
+        Span<char> folded = key.Length <= 128 ? stackalloc char[key.Length] : (rented = System.Buffers.ArrayPool<char>.Shared.Rent(key.Length)).AsSpan(0, key.Length);
+        FoldAscii(key, folded);
+        AddKey(lookup, folded, element);
+        if (rented is not null) System.Buffers.ArrayPool<char>.Shared.Return(rented);
+    }
+
+    private static void AddKey(
+        Dictionary<string, ImmutableArray<Element>.Builder>.AlternateLookup<ReadOnlySpan<char>> lookup,
+        ReadOnlySpan<char> key,
         Element element)
     {
         if (!lookup.TryGetValue(key, out var list))
@@ -157,6 +181,28 @@ public sealed class DocumentIndex
         else if (list.Count > 0 && ReferenceEquals(list[^1], element))
             return;
         list.Add(element);
+    }
+
+    private static bool HasAsciiUpper(ReadOnlySpan<char> value)
+    {
+        foreach (char c in value) if ((uint)(c - 'A') <= 'Z' - 'A') return true;
+        return false;
+    }
+
+    private static void FoldAscii(ReadOnlySpan<char> source, Span<char> destination)
+    {
+        for (int i = 0; i < source.Length; i++)
+        {
+            char c = source[i];
+            destination[i] = (uint)(c - 'A') <= 'Z' - 'A' ? (char)(c | 0x20) : c;
+        }
+    }
+
+    // The dictionary key for an id or class: as written, or with ASCII letters lower-cased in quirks mode.
+    private static string Key(string value, bool quirks)
+    {
+        if (!quirks || !HasAsciiUpper(value)) return value;
+        return string.Create(value.Length, value, static (span, source) => FoldAscii(source, span));
     }
 
     internal int GetRank(Element element) => Current.Ranks.TryGetValue(element, out int rank) ? rank : int.MaxValue;
@@ -167,7 +213,7 @@ public sealed class DocumentIndex
     /// <summary>Gets the first element with the given id (as <c>getElementById</c> does).</summary>
     public bool TryGetById(string id, out Element? element)
     {
-        if (Current.Ids.TryGetValue(id, out var list) && list.Length > 0)
+        if (id is not null && Current.Ids.TryGetValue(id, out var list) && list.Length > 0)
         {
             element = list[0];
             return true;
@@ -178,13 +224,21 @@ public sealed class DocumentIndex
 
     internal ImmutableArray<Element> GetAllById(string id) => Lookup(Current.Ids, id);
 
-    /// <summary>Gets the elements carrying the class, in document order.</summary>
-    public ImmutableArray<Element> GetByClass(string cls) => Lookup(Current.Classes, cls);
+    // In quirks mode an id selector matches ids that differ in ASCII case, which the exact id lookup
+    // cannot list, so selector queries do not narrow by id there.
+    internal bool IdLookupIsExactForSelectors => !Current.Quirks;
+
+    /// <summary>Gets the elements carrying the class, in document order (compared as class selectors compare it).</summary>
+    public ImmutableArray<Element> GetByClass(string cls) => GetClassCandidates(cls);
 
     /// <summary>Gets the elements with the tag name, in document order.</summary>
     public ImmutableArray<Element> GetByTag(string tag) => Lookup(Current.Tags, tag);
 
-    internal ImmutableArray<Element> GetClassCandidates(string cls) => Lookup(Current.Classes, cls);
+    internal ImmutableArray<Element> GetClassCandidates(string cls)
+    {
+        var snapshot = Current;
+        return Lookup(snapshot.Classes, cls is null ? null : Key(cls, snapshot.Quirks));
+    }
 
     internal ImmutableArray<Element> GetTagCandidates(string tag) => Lookup(Current.Tags, tag);
 

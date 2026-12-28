@@ -228,7 +228,7 @@ public sealed class CssSelectorParser
                 if (id.Length == 0)
                     id = nextId;
                 else if (!string.Equals(id, nextId, StringComparison.Ordinal))
-                    attributes.Add(new AttributeFilter("id", nextId, AttributeOperator.Equals));
+                    attributes.Add(new AttributeFilter("id", nextId, AttributeOperator.Equals) { IdSelector = true });
             }
             else if (c == '.')
             {
