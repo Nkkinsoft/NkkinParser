@@ -2,6 +2,21 @@
 
 This project follows [Semantic Versioning](https://semver.org/). There were no tagged releases before this one, so the entry below covers everything since the original 1.0.0 code base.
 
+## 4.3.0
+
+Class and id matching now follows browsers. No API changes, but some queries return different elements, hence a minor version.
+
+### Changed
+
+- Class selectors (`.foo`) and id selectors (`#foo`) compare exactly in a no-quirks document (one with `<!DOCTYPE html>`) and ASCII case-insensitively in a quirks-mode document (no DOCTYPE or an old one, which includes most snippets parsed without one), as browsers do. Before, class selectors always ignored case and id selectors never did. In a `<!DOCTYPE html>` page, `.Active` no longer matches `class="active"`; in a page without a DOCTYPE, `#Main` now matches `id="main"`. Elements outside any document are in no-quirks mode.
+- `GetElementsByClassName` and `DocumentIndex.GetByClass` follow the same rule. `DocumentIndex.TryGetById` and `GetElementById` compare exactly in either mode, as `getElementById` does.
+- `ClassList`, `HasClass`, `AddClass`, `RemoveClass` and `ToggleClass` compare exactly, as `classList` does: `HasClass("Card")` is false for `class="card"`, and `ClassList` keeps `Foo` and `foo` as two classes. XPath's `has-class()` uses `HasClass`.
+- The streaming query (`HtmlStreamQuery`) follows the mode the DOCTYPE at the start of the input sets.
+
+### Performance
+
+- Queries read the document's mode once. `Element.Matches` and `Closest` look it up only when a class or id differs from the selector in ASCII case alone, so single matches cost what they did in 4.2.2.
+
 ## 4.2.2
 
 - Follow-up selector conformance: ASCII-only folding for case-insensitive attribute matches (including explicit `i` and the HTML defaults). Non-ASCII characters remain exact, and substring recovery after a Unicode false hit is linear and allocation-free for short patterns.
