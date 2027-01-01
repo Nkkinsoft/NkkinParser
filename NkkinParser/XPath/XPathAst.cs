@@ -71,27 +71,35 @@ internal readonly struct XContext(XNode node, int position, int size, XPathEvalu
     public readonly XPathEvaluation Evaluation = evaluation;
 }
 
-// State for one evaluation: the variable values.
+// State for one evaluation: the variable values (lazily converted and cached per evaluation).
 internal sealed class XPathEvaluation(IReadOnlyDictionary<string, object?>? variables)
 {
+    private Dictionary<string, XValue>? _cache;
 
     public XValue GetVariable(string name)
     {
+        if (_cache is not null && _cache.TryGetValue(name, out var cached)) return cached;
         if (variables is null || !variables.TryGetValue(name, out var value))
             throw new XPathException($"The variable ${name} has no value.");
-        return value switch
+        var resolved = value switch
         {
             null => XValue.EmptyString,
             string s => XValue.String(s),
+            char ch => XValue.String(ch.ToString()),
             bool b => XValue.Boolean(b),
+            DateTime dt => XValue.String(dt.ToString("O", CultureInfo.InvariantCulture)),
+            DateTimeOffset dto => XValue.String(dto.ToString("O", CultureInfo.InvariantCulture)),
             XPathValue v => FromPublic(v),
             Node n => XValue.Set([new XNode(n)]),
             XPathItem item => XValue.Set([new XNode(item.Node, item.AttributeIndex)]),
             IEnumerable<Node> nodes => SetFrom(nodes.Select(n => new XNode(n))),
             IEnumerable<XPathItem> items => SetFrom(items.Select(i => new XNode(i.Node, i.AttributeIndex))),
-            IConvertible c => XValue.Number(c.ToDouble(CultureInfo.InvariantCulture)),
+            sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal =>
+                XValue.Number(Convert.ToDouble(value, CultureInfo.InvariantCulture)),
             _ => XValue.String(value.ToString() ?? string.Empty),
         };
+        (_cache ??= new Dictionary<string, XValue>(StringComparer.Ordinal))[name] = resolved;
+        return resolved;
     }
 
     private XValue FromPublic(XPathValue value) => value.Kind switch
@@ -355,13 +363,47 @@ internal sealed class XUnion(XExpr[] parts) : XExpr
 
     public override XValue Eval(in XContext context)
     {
-        // Each operand is already sorted, so merge them instead of sorting the concatenation.
-        List<XNode>? result = null;
-        foreach (var part in parts)
+        if (parts.Length == 1)
+            return XValue.Set(parts[0].Eval(context).AsNodeSet("The | operator"));
+
+        if (parts.Length == 2)
         {
-            var nodes = part.Eval(context).AsNodeSet("The | operator");
-            result = result is null ? nodes : Merge(result, nodes);
+            var left = parts[0].Eval(context).AsNodeSet("The | operator");
+            var right = parts[1].Eval(context).AsNodeSet("The | operator");
+            return XValue.Set(Merge(left, right));
         }
+
+        // For 3+ branches, collect branch lists first so large unions pay for one ordering walk
+        // instead of up to K - 1 full-document SortAndDedupe passes.
+        var lists = new List<XNode>[parts.Length];
+        int total = 0;
+        int nonEmpty = 0;
+        List<XNode>? only = null;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            var nodes = parts[i].Eval(context).AsNodeSet("The | operator");
+            lists[i] = nodes;
+            if (nodes.Count > 0)
+            {
+                total += nodes.Count;
+                nonEmpty++;
+                only = nodes;
+            }
+        }
+        if (nonEmpty == 0) return XValue.Set([]);
+        if (nonEmpty == 1) return XValue.Set(only!);
+
+        if (total > 32)
+        {
+            var all = new List<XNode>(total);
+            for (int i = 0; i < lists.Length; i++) all.AddRange(lists[i]);
+            XPathNodes.SortAndDedupe(all);
+            return XValue.Set(all);
+        }
+
+        List<XNode>? result = null;
+        for (int i = 0; i < lists.Length; i++)
+            result = result is null ? lists[i] : Merge(result, lists[i]);
         return XValue.Set(result!);
     }
 }

@@ -325,6 +325,8 @@ public sealed class CompiledSelector
     // A matcher that tests many elements of one tree: build the context once and pass it to every call.
     internal object? CreateMatchState(Node node) => NewContext(InQuirksDocument(node));
 
+    internal object? CreateMatchState(bool quirks) => NewContext(quirks);
+
     internal bool MatchesWithScope(Element element, Element? scope, object? state) => MatchesAny(element, scope, (MatchContext?)state);
 
     // Element queries bind :scope to the element they run on (exclude is that element); document
@@ -666,26 +668,42 @@ public sealed class CompiledSelector
         // Mixed lists are rare; only they pay for a filtered copy.
         var deep = anyShort ? Array.FindAll(branches, branch => !IsOneStep(branch)) : branches;
 
-        bool needDescendants = false, needSiblings = false;
+        bool needDescendants = false, needAllSiblings = false, needNextSiblingOnly = false;
         foreach (var branch in deep)
         {
             // The chain is stored right-to-left, so the combinator next to :scope is on the link
             // whose Next is the :scope compound.
             var link = branch;
-            while (link.Next is { Next: not null } next) link = next;
-            if (link.Combinator is Combinator.NextSibling or Combinator.SubsequentSibling) needSiblings = true;
+            bool hasLaterSiblingComb = false;
+            while (link.Next is { Next: not null } next)
+            {
+                if (link.Combinator is Combinator.NextSibling or Combinator.SubsequentSibling)
+                    hasLaterSiblingComb = true;
+                link = next;
+            }
+            if (link.Combinator == Combinator.SubsequentSibling) needAllSiblings = true;
+            else if (link.Combinator == Combinator.NextSibling)
+            {
+                if (hasLaterSiblingComb) needAllSiblings = true;
+                else needNextSiblingOnly = true;
+            }
             else needDescendants = true;
         }
 
         if (needDescendants && element.FirstChild is not null && !element.IsTemplate && SearchSubtree(element, element, deep, includeRoot: false, context))
             return true;
 
-        if (needSiblings)
+        if (needAllSiblings)
         {
             for (var sib = element.NextSibling; sib != null; sib = sib.NextSibling)
             {
                 if (sib is Element e && SearchSubtree(e, element, deep, includeRoot: true, context)) return true;
             }
+        }
+        else if (needNextSiblingOnly)
+        {
+            if (NextElementSibling(element) is { } nextSib && SearchSubtree(nextSib, element, deep, includeRoot: true, context))
+                return true;
         }
         return false;
     }

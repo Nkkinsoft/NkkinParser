@@ -106,14 +106,16 @@ internal static class FormState
 
         // The form owner: the form named by the form attribute, else the nearest form ancestor.
         Element? form = null;
-        if (attributes.TryGetSpan("form", out var formId) && !formId.IsEmpty)
+        if (attributes.TryGetSpan("form", out var formId))
         {
+            // HTML spec: a present empty form="" attribute resolves to no form owner.
+            if (formId.IsEmpty) return false;
             var root = element.OwnerDocument;
             if (root is not null)
             {
-                var walker = new Node.ElementWalker(root);
-                for (var e = walker.Next(); e is not null; e = walker.Next())
-                    if (e.TagName == "form" && e.ReadAttributes.TryGetSpan("id", out var id) && id.SequenceEqual(formId)) { form = e; break; }
+                var firstWithId = FindFirstById(root, formId);
+                if (firstWithId is { Namespace: ElementNamespace.Html, TagName: "form" })
+                    form = firstWithId;
             }
         }
         else
@@ -125,16 +127,36 @@ internal static class FormState
         }
         if (form is null) return false;
 
-        // The first submit button in tree order whose form owner is that form.
-        var inForm = new Node.ElementWalker(form.OwnerDocument is { } doc ? doc : form);
+        // Only walk the whole document when the form owns a non-empty id that external form="id" controls can target.
+        bool ownsFormId = form.ReadAttributes.TryGetSpan("id", out var formOwnId) && !formOwnId.IsEmpty
+            && form.OwnerDocument is { } ownerDoc && ReferenceEquals(FindFirstById(ownerDoc, formOwnId), form);
+
+        var inForm = new Node.ElementWalker(ownsFormId ? form.OwnerDocument! : form);
         for (var e = inForm.Next(); e is not null; e = inForm.Next())
         {
             if (!IsSubmitButton(e)) continue;
-            bool sameOwner = e.ReadAttributes.TryGetSpan("form", out var otherForm) && !otherForm.IsEmpty
-                ? form.ReadAttributes.TryGetSpan("id", out var formOwnId) && formOwnId.SequenceEqual(otherForm)
-                : form.Contains(e);
+            bool sameOwner;
+            if (e.ReadAttributes.TryGetSpan("form", out var otherForm))
+                sameOwner = ownsFormId && !otherForm.IsEmpty && formOwnId.SequenceEqual(otherForm);
+            else
+                sameOwner = SameNearestForm(e, form);
             if (sameOwner) return ReferenceEquals(e, element);
         }
+        return false;
+    }
+
+    private static Element? FindFirstById(Document doc, ReadOnlySpan<char> id)
+    {
+        var walker = new Node.ElementWalker(doc);
+        for (var e = walker.Next(); e is not null; e = walker.Next())
+            if (e.ReadAttributes.TryGetSpan("id", out var candidate) && candidate.SequenceEqual(id)) return e;
+        return null;
+    }
+
+    private static bool SameNearestForm(Element control, Element form)
+    {
+        for (var p = control.Parent as Element; p is not null; p = p.Parent as Element)
+            if (p.Namespace == ElementNamespace.Html && p.TagName == "form") return ReferenceEquals(p, form);
         return false;
     }
 
@@ -150,7 +172,7 @@ internal static class FormState
 
     public enum Range { None, In, Out }
 
-    // :in-range / :out-of-range: inputs whose type has range limits, with a min or max. An empty or
+    // :in-range / :out-of-range: inputs whose type has range limits, with a valid min or max. An empty or
     // unparsable value is in range, as in browsers (no underflow or overflow can be shown).
     public static Range RangeState(Element element)
     {
@@ -166,26 +188,134 @@ internal static class FormState
         attributes.TryGetSpan("max", out var max);
         min = min.Trim();
         max = max.Trim();
-        if (min.IsEmpty && max.IsEmpty) return type == "range" ? Range.In : Range.None; // range defaults to 0..100
-
-        if (!attributes.TryGetSpan("value", out var value) || value.Trim().IsEmpty) return Range.In;
-        value = value.Trim();
 
         if (numeric)
         {
-            if (!double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v)) return Range.In;
-            if (!min.IsEmpty && double.TryParse(min, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var lo) && v < lo) return Range.Out;
-            if (!max.IsEmpty && double.TryParse(max, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var hi) && v > hi) return Range.Out;
+            double lo = 0, hi = 0;
+            bool hasMin = !min.IsEmpty && double.TryParse(min, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out lo) && double.IsFinite(lo);
+            bool hasMax = !max.IsEmpty && double.TryParse(max, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out hi) && double.IsFinite(hi);
+            if (!hasMin && !hasMax) return type == "range" ? Range.In : Range.None;
+
+            if (!attributes.TryGetSpan("value", out var rawVal) || rawVal.Trim().IsEmpty) return Range.In;
+            if (!double.TryParse(rawVal.Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) || !double.IsFinite(v))
+                return Range.In;
+
+            if (hasMin && v < lo) return Range.Out;
+            if (hasMax && v > hi) return Range.Out;
             return Range.In;
         }
 
-        // Valid date, month, week, time and local date-time strings of one type compare in text order;
-        // a time range with min after max wraps around midnight.
-        bool reversedTime = type == "time" && !min.IsEmpty && !max.IsEmpty && min.SequenceCompareTo(max) > 0;
-        if (reversedTime) return value.SequenceCompareTo(min) >= 0 || value.SequenceCompareTo(max) <= 0 ? Range.In : Range.Out;
-        if (!min.IsEmpty && value.SequenceCompareTo(min) < 0) return Range.Out;
-        if (!max.IsEmpty && value.SequenceCompareTo(max) > 0) return Range.Out;
+        long minKey = 0, maxKey = 0;
+        bool hasDateMin = !min.IsEmpty && TryParseDateLike(type, min, out minKey);
+        bool hasDateMax = !max.IsEmpty && TryParseDateLike(type, max, out maxKey);
+        if (!hasDateMin && !hasDateMax) return Range.None;
+
+        if (!attributes.TryGetSpan("value", out var value) || value.Trim().IsEmpty) return Range.In;
+        if (!TryParseDateLike(type, value.Trim(), out long valKey)) return Range.In;
+
+        bool reversedTime = type == "time" && hasDateMin && hasDateMax && minKey > maxKey;
+        if (reversedTime) return valKey >= minKey || valKey <= maxKey ? Range.In : Range.Out;
+        if (hasDateMin && valKey < minKey) return Range.Out;
+        if (hasDateMax && valKey > maxKey) return Range.Out;
         return Range.In;
+    }
+
+    private static bool TryParseDateLike(string type, ReadOnlySpan<char> span, out long key)
+    {
+        key = 0;
+        switch (type)
+        {
+            case "month":
+                return TryParseMonth(span, out key);
+            case "date":
+                return TryParseDate(span, out key);
+            case "week":
+                return TryParseWeek(span, out key);
+            case "time":
+                return TryParseTime(span, out key);
+            case "datetime-local":
+            {
+                int sep = span.IndexOfAny('T', 't', ' ');
+                if (sep <= 0 || sep + 1 >= span.Length) return false;
+                if (!TryParseDate(span[..sep], out long dateKey)) return false;
+                if (!TryParseTime(span[(sep + 1)..], out long timeKey)) return false;
+                key = dateKey * 86_400_000L + timeKey;
+                return true;
+            }
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryParseMonth(ReadOnlySpan<char> span, out long key)
+    {
+        key = 0;
+        int dash = span.IndexOf('-');
+        if (dash < 4 || span.Length != dash + 3) return false;
+        if (!TryParseDigits(span[..dash], out int year) || year < 1) return false;
+        if (!TryParseDigits(span[(dash + 1)..], out int month) || month is < 1 or > 12) return false;
+        key = year * 12L + month;
+        return true;
+    }
+
+    private static bool TryParseDate(ReadOnlySpan<char> span, out long key)
+    {
+        key = 0;
+        int dash1 = span.IndexOf('-');
+        if (dash1 < 4 || span.Length != dash1 + 6 || span[dash1 + 3] != '-') return false;
+        if (!TryParseDigits(span[..dash1], out int year) || year < 1 || year > 9999) return false;
+        if (!TryParseDigits(span.Slice(dash1 + 1, 2), out int month) || month is < 1 or > 12) return false;
+        if (!TryParseDigits(span.Slice(dash1 + 4, 2), out int day) || day < 1 || day > DateTime.DaysInMonth(year, month)) return false;
+        key = new DateOnly(year, month, day).DayNumber;
+        return true;
+    }
+
+    private static bool TryParseWeek(ReadOnlySpan<char> span, out long key)
+    {
+        key = 0;
+        int dash = span.IndexOf('-');
+        if (dash < 4 || span.Length != dash + 4 || span[dash + 1] != 'W') return false;
+        if (!TryParseDigits(span[..dash], out int year) || year < 1) return false;
+        if (!TryParseDigits(span[(dash + 2)..], out int week) || week is < 1 or > 53) return false;
+        key = year * 100L + week;
+        return true;
+    }
+
+    // Returns milliseconds since midnight (0 .. 86,399,999).
+    private static bool TryParseTime(ReadOnlySpan<char> span, out long key)
+    {
+        key = 0;
+        if (span.Length < 5 || span[2] != ':') return false;
+        if (!TryParseDigits(span[..2], out int hour) || hour is < 0 or > 23) return false;
+        if (!TryParseDigits(span.Slice(3, 2), out int minute) || minute is < 0 or > 59) return false;
+        int second = 0, millis = 0;
+        if (span.Length > 5)
+        {
+            if (span.Length < 8 || span[5] != ':') return false;
+            if (!TryParseDigits(span.Slice(6, 2), out second) || second is < 0 or > 59) return false;
+            if (span.Length > 8)
+            {
+                if (span[8] != '.' || span.Length < 10 || span.Length > 12) return false;
+                var frac = span[9..];
+                if (!TryParseDigits(frac, out int f)) return false;
+                millis = frac.Length switch { 1 => f * 100, 2 => f * 10, _ => f };
+            }
+        }
+        key = ((hour * 60L + minute) * 60L + second) * 1000L + millis;
+        return true;
+    }
+
+    private static bool TryParseDigits(ReadOnlySpan<char> span, out int value)
+    {
+        value = 0;
+        if (span.IsEmpty) return false;
+        for (int i = 0; i < span.Length; i++)
+        {
+            char c = span[i];
+            if (!char.IsAsciiDigit(c)) return false;
+            value = value * 10 + (c - '0');
+        }
+        return true;
     }
 
     // The input's type, lower-cased, with the missing/unknown default of "text" (zero allocations).

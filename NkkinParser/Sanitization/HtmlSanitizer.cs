@@ -375,8 +375,9 @@ public sealed class HtmlSanitizer
             ? trimmed.ToString().Replace("\t", "").Replace("\n", "").Replace("\r", "")
             : trimmed.ToString();
 
-        // Reject backslash protocol-relative URLs (e.g. \\evil.com) which browsers treat as network-path URLs.
-        if (url.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+        // Reject backslash and mixed-slash protocol-relative URLs (\\, /\, \/) which browsers normalize to //.
+        if (url.Length >= 2 && url[0] is '/' or '\\' && url[1] is '/' or '\\' && (url[0] == '\\' || url[1] == '\\'))
+            return null;
 
         int colon = url.IndexOf(':');
         int delimiter = url.IndexOfAny(['/', '?', '#']);

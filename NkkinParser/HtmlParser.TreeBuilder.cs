@@ -1740,9 +1740,13 @@ public sealed partial class HtmlParser
     {
         if (!select.ReadAttributes.TryGetSpan("size", out var size)) return true;
         size = size.Trim();
+        if (size.Length > 0 && size[0] == '+') size = size[1..];
         int digits = 0;
         while (digits < size.Length && char.IsAsciiDigit(size[digits])) digits++;
-        return digits == 0 || !int.TryParse(size[..digits], out int value) || value == 1;
+        if (digits == 0) return true;
+        if (!int.TryParse(size[..digits], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int value))
+            return false; // Overflow means display size > 1.
+        return value <= 1; // 0 falls back to default display size 1.
     }
 
     // Pre-order successor of `node` within `root`, optionally without entering node's children.

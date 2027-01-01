@@ -165,15 +165,15 @@ public sealed class PageMetadata
             }
         }
 
-        string? Og(string key) => openGraph.TryGetValue(key, out var values) ? values[0] : null;
-        string? Tw(string key) => twitter.GetValueOrDefault(key);
-        string? Meta(string key) => meta.GetValueOrDefault(key);
+        string? Og(string key) => openGraph.TryGetValue(key, out var values) ? NullIfEmpty(values[0]) : null;
+        string? Tw(string key) => NullIfEmpty(twitter.GetValueOrDefault(key));
+        string? Meta(string key) => NullIfEmpty(meta.GetValueOrDefault(key));
 
         var title = document.Title;
         metadata.Title = title.Length > 0 ? title : Og("og:title") ?? Tw("twitter:title") ?? string.Empty;
         metadata.Description = Meta("description") ?? Og("og:description") ?? Tw("twitter:description");
         metadata.CanonicalUrl = canonical ?? Document.ResolveUrlWithBase(Og("og:url"), baseUri);
-        metadata.Language ??= NullIfEmpty(Meta("content-language"));
+        metadata.Language ??= Meta("content-language");
         metadata.Charset = charset;
         metadata.Author = Meta("author") ?? Og("article:author");
         metadata.Keywords = Meta("keywords") is { } keywords
@@ -183,8 +183,8 @@ public sealed class PageMetadata
         metadata.Image = Document.ResolveUrlWithBase(Og("og:image") ?? Og("og:image:url") ?? Og("og:image:secure_url") ?? Tw("twitter:image") ?? Tw("twitter:image:src"), baseUri);
         metadata.SiteName = Og("og:site_name");
         metadata.Type = Og("og:type");
-        metadata.Published = ParseDate(Og("article:published_time") ?? Og("og:published_time") ?? Meta("date") ?? Meta("pubdate"));
-        metadata.Modified = ParseDate(Og("article:modified_time") ?? Og("og:updated_time"));
+        metadata.Published = ParseDate(Og("article:published_time")) ?? ParseDate(Og("og:published_time")) ?? ParseDate(Meta("date")) ?? ParseDate(Meta("pubdate"));
+        metadata.Modified = ParseDate(Og("article:modified_time")) ?? ParseDate(Og("og:updated_time"));
         metadata.Icons = icons;
         metadata.Feeds = feeds;
         metadata.Alternates = alternates;
@@ -240,14 +240,7 @@ public sealed class PageMetadata
             meta.TryAdd(httpEquiv, content);
             if (httpEquiv == "content-type" && charset is null)
             {
-                int at = content.IndexOf("charset=", StringComparison.OrdinalIgnoreCase);
-                if (at >= 0)
-                {
-                    var rest = content.AsSpan(at + 8);
-                    int semi = rest.IndexOf(';');
-                    if (semi >= 0) rest = rest[..semi];
-                    charset = NullIfEmpty(rest.Trim().Trim("\"'").Trim().ToString());
-                }
+                charset = NullIfEmpty(EncodingDetector.ExtractCharsetFromContent(content.AsSpan()));
             }
         }
     }
@@ -305,9 +298,6 @@ public sealed class PageMetadata
             // Not valid JSON: pages often ship broken blocks; skip them.
         }
     }
-
-    private static Uri? Resolve(Document document, string? url) =>
-        string.IsNullOrWhiteSpace(url) ? null : document.ResolveUrl(url);
 
     private static DateTimeOffset? ParseDate(string? value) =>
         value is not null && DateTimeOffset.TryParse(value, System.Globalization.CultureInfo.InvariantCulture,

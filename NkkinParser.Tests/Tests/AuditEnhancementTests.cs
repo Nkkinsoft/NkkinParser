@@ -363,6 +363,183 @@ public class AuditEnhancementTests
         Assert.IsNotType<CloudflareChallengeException>(ex);
     }
 
+    [Fact]
+    public async Task HtmlLoader_DoesNotFalsePositiveCloudflareOn200OkContainingJustAMoment()
+    {
+        using var client = new HttpClient(new StubHandler(_ =>
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("<html><body><p>Just a moment... welcome to our story!</p></body></html>")
+            };
+            response.Headers.TryAddWithoutValidation("cf-ray", "abc123");
+            return response;
+        }));
+
+        var doc = await HtmlLoader.LoadAsync(new Uri("https://example.test"), null, client);
+        Assert.Contains("Just a moment...", doc.ToPlainText());
+    }
+
+    [Fact]
+    public void EncodingDetector_HandlesStrayQuoteInMetaAndMalformedContentCharset()
+    {
+        byte[] strayQuote = Encoding.ASCII.GetBytes("<meta name=o'reilly><meta charset=windows-1251>");
+        Assert.Equal("windows-1251", EncodingDetector.Detect(strayQuote).WebName);
+
+        byte[] noSemicolon = Encoding.ASCII.GetBytes("<meta http-equiv=\"Content-Type\" content=\"text/html charset=windows-1252 foo\">");
+        Assert.Equal("windows-1252", EncodingDetector.Detect(noSemicolon).WebName);
+    }
+
+    [Fact]
+    public void HtmlSanitizer_RejectsMixedSlashProtocolRelativeUrls()
+    {
+        string clean = HtmlSanitizer.SanitizeHtml("<a href='/\\evil.com'>a</a><a href='\\/evil.com'>b</a><a href='\\\\evil.com'>c</a>");
+        Assert.DoesNotContain("evil.com", clean);
+    }
+
+    [Fact]
+    public void SelectedContent_DisplaySizeZeroAndOverflow()
+    {
+        var docZero = HtmlParser.Parse("<!DOCTYPE html><select size='0'><selectedcontent></selectedcontent><option>One</option></select>");
+        Assert.Equal("One", docZero.QuerySelector("selectedcontent")!.TextContent);
+
+        var docPlusTwo = HtmlParser.Parse("<!DOCTYPE html><select size='+2'><selectedcontent></selectedcontent><option>One</option></select>");
+        Assert.Equal("", docPlusTwo.QuerySelector("selectedcontent")!.TextContent);
+
+        var docOverflow = HtmlParser.Parse("<!DOCTYPE html><select size='999999999999'><selectedcontent></selectedcontent><option>One</option></select>");
+        Assert.Equal("", docOverflow.QuerySelector("selectedcontent")!.TextContent);
+    }
+
+    [Fact]
+    public void Selectors_Level4EdgeCases_ForgivingIs_StrictHas_NthOfDelimiter_PseudoArgs()
+    {
+        var doc = HtmlParser.Parse("<!DOCTYPE html><div><p class='item' id='p1'>1</p><p class='item' id='p2'>2</p><p class='item' id='p3'>3</p></div>");
+
+        // :nth-child(An+B of.item) without space after "of"
+        Assert.Equal(["p1", "p3"], doc.QuerySelectorAll("p:nth-child(odd of.item)").Select(e => e.Id).ToArray());
+
+        // :is() / :where() are forgiving; :has() is unforgiving
+        Assert.Single(doc.QuerySelectorAll(":is(#p1, ???)"));
+        Assert.Single(doc.QuerySelectorAll(":where(#p2, ???)"));
+        Assert.Empty(doc.QuerySelectorAll("div:has(#p1, )"));
+        Assert.Empty(doc.QuerySelectorAll("div:has(#p1, ???)"));
+
+        // Strict :dir / :heading / :lang argument validation
+        Assert.Empty(doc.QuerySelectorAll(":dir(\"ltr\")"));
+        Assert.Empty(doc.QuerySelectorAll(":heading(1, )"));
+        Assert.Empty(doc.QuerySelectorAll(":lang(en, \"\")"));
+    }
+
+    [Fact]
+    public void Selectors_DirBdiAndAutoSkipsScriptAndNestedDir()
+    {
+        var doc = HtmlParser.Parse("<!DOCTYPE html><div dir='rtl'><bdi id='b' dir=''>Hello</bdi></div><div id='d' dir='auto'><script>var x=1;</script><span dir='ltr'>Hi</span>مرحبا</div>");
+        Assert.True(doc.GetElementById("b")!.Matches(":dir(ltr)"));
+        Assert.True(doc.GetElementById("d")!.Matches(":dir(rtl)"));
+    }
+
+    [Fact]
+    public void Selectors_FormStateDefaultAndRangeEdgeCases()
+    {
+        var doc = HtmlParser.Parse("""
+            <!DOCTYPE html>
+            <div id='f'></div>
+            <form id='f'><button id='b1' form=''>NoOwner</button><button id='b2'>Real</button></form>
+            <input id='badMin' type='number' min='abc' value='5'>
+            <input id='badDate' type='date' min='2020-01-01' max='2020-12-31' value='invalid'>
+            <input id='t1' type='time' min='09:00:00' max='10:00:00' value='09:00'>
+            <input id='dt1' type='datetime-local' min='2024-01-01T00:00' max='2024-01-02T00:00' value='2024-01-01 12:00'>
+            """);
+
+        Assert.False(doc.GetElementById("b1")!.Matches(":default"));
+        Assert.True(doc.GetElementById("b2")!.Matches(":default"));
+
+        Assert.False(doc.GetElementById("badMin")!.Matches(":in-range"));
+        Assert.False(doc.GetElementById("badMin")!.Matches(":out-of-range"));
+
+        Assert.True(doc.GetElementById("badDate")!.Matches(":in-range"));
+        Assert.True(doc.GetElementById("t1")!.Matches(":in-range"));
+        Assert.True(doc.GetElementById("dt1")!.Matches(":in-range"));
+    }
+
+    [Fact]
+    public void XPath_SpecEdgeCases_Round_TinyNumber_Unicode_Variables_Id()
+    {
+        var doc = HtmlParser.Parse("<!DOCTYPE html><p id='a'>😀b</p><p id='c'>ok</p>");
+
+        // round() IEEE 754 precision
+        Assert.Equal(0.0, doc.EvaluateXPath("round(0.49999999999999994)").AsNumber());
+        Assert.Equal(4503599627370497.0, doc.EvaluateXPath("round(4503599627370497)").AsNumber());
+
+        // Tiny double NumberToString never underflows to "0"
+        string tiny = NkkinParser.XPath.XPathExpression.Compile("string($n)").Evaluate(doc, new Dictionary<string, object?> { ["n"] = 1e-29 }).AsString();
+        Assert.NotEqual("0", tiny);
+        Assert.StartsWith("0.000000", tiny);
+        Assert.EndsWith("1", tiny);
+
+        // Unicode scalar value string-length / substring / translate
+        Assert.Equal(2.0, doc.EvaluateXPath("string-length(//p[@id='a'])").AsNumber());
+        Assert.Equal("😀", doc.EvaluateXPath("substring(//p[@id='a'], 1, 1)").AsString());
+        Assert.Equal("b", doc.EvaluateXPath("substring(//p[@id='a'], 2, 1)").AsString());
+        Assert.Equal("Xb", doc.EvaluateXPath("translate(//p[@id='a'], '😀', 'X')").AsString());
+
+        // DateTime and char variables don't throw InvalidCastException
+        var vars = new Dictionary<string, object?> { ["ch"] = 'a', ["dt"] = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc) };
+        Assert.Equal("a", NkkinParser.XPath.XPathExpression.Compile("$ch").Evaluate(doc, vars).AsString());
+        Assert.StartsWith("2026-01-02", NkkinParser.XPath.XPathExpression.Compile("$dt").Evaluate(doc, vars).AsString());
+
+        // id() lookup
+        var byId = doc.SelectElements("id('c a')");
+        Assert.Equal(["a", "c"], byId.Select(e => e.Id).ToArray());
+    }
+
+    [Fact]
+    public void Extraction_MetadataFallbacks_ArticleImportant_FormDisabledSelect_SrcsetOnly()
+    {
+        var doc = HtmlParser.Parse("""
+            <!DOCTYPE html>
+            <html><head>
+              <meta http-equiv="content-type" content="text/html; charset = utf-8">
+              <meta property="og:image" content="">
+              <meta name="twitter:image" content="https://cdn.test/img.png">
+              <meta property="article:published_time" content="not-a-date">
+              <meta name="date" content="2026-05-01">
+            </head><body>
+              <article><p>Visible main paragraph with plenty of words for extraction to keep cleanly.</p><div style="display: none !important">Hidden banner</div></article>
+              <form><select name="s"><option value="a">A</option><option value="b" selected disabled>B</option></select></form>
+              <img srcset="/rel.png 1x">
+            </body></html>
+            """);
+        doc.BaseUri = new Uri("https://site.test/page");
+
+        var meta = doc.ExtractMetadata();
+        Assert.Equal("utf-8", meta.Charset);
+        Assert.Equal(new Uri("https://cdn.test/img.png"), meta.Image);
+        Assert.Equal(2026, meta.Published!.Value.Year);
+
+        var article = doc.ExtractArticle();
+        Assert.NotNull(article);
+        Assert.DoesNotContain("Hidden banner", article!.Text);
+
+        var form = doc.ExtractForms()[0];
+        Assert.Empty(form.GetSubmission());
+
+        var noBase = HtmlParser.Parse("<!DOCTYPE html><img srcset='/rel.png 1x'>");
+        var imgs = noBase.ExtractImages();
+        Assert.Single(imgs);
+        Assert.Equal("/rel.png", imgs[0].Src);
+    }
+
+    [Fact]
+    public void StreamQuery_FieldsetMultiLegendAndPlaintext()
+    {
+        string html = "<!DOCTYPE html><fieldset disabled><legend><input id='a'></legend><legend><input id='b'></legend></fieldset><plaintext><input id='c'>";
+        var disabled = HtmlStreamQuery.QuerySelectorAll(html, "input:disabled");
+        Assert.Single(disabled);
+        Assert.Equal("b", disabled[0].Id);
+        Assert.Null(HtmlStreamQuery.QuerySelector(html, "#c"));
+    }
+
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> factory) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>

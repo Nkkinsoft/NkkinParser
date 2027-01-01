@@ -91,12 +91,27 @@ public static class ExtractionExtensions
             var srcset = element.GetAttribute("srcset");
             var parsedCandidates = srcset is null ? null : SrcsetParser.Parse(srcset);
             var candidates = parsedCandidates is null ? [] : ResolveSrcset(resolver, parsedCandidates);
+            Uri? resolvedUrl;
             if (string.IsNullOrEmpty(src))
             {
-                if (candidates.Count == 0) continue;
-                src = parsedCandidates![0].Url;
+                if (parsedCandidates is null || parsedCandidates.Count == 0) continue;
+                src = parsedCandidates[0].Url;
+                resolvedUrl = null;
+                foreach (var raw in parsedCandidates)
+                {
+                    if (resolver.Resolve(raw.Url) is { } uri)
+                    {
+                        src = raw.Url;
+                        resolvedUrl = uri;
+                        break;
+                    }
+                }
             }
-            builder.Add(new PageImage(element, src, resolver.Resolve(src), element.GetAttribute("alt"),
+            else
+            {
+                resolvedUrl = resolver.Resolve(src);
+            }
+            builder.Add(new PageImage(element, src, resolvedUrl, element.GetAttribute("alt"),
                 Dimension(element.GetAttribute("width")), Dimension(element.GetAttribute("height")), candidates));
         }
         return builder.ToImmutable();
