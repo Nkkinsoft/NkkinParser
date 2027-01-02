@@ -107,7 +107,7 @@ internal sealed class XFunctionCall : XExpr
                 return XValue.String(i < 0 ? string.Empty : s[(i + t.Length)..]);
             }
             case XFn.Substring: return XValue.String(Substring(context));
-            case XFn.StringLength: return XValue.Number(StringArg(context, 0).Length);
+            case XFn.StringLength: return XValue.Number(StringLength(StringArg(context, 0)));
             case XFn.NormalizeSpace: return XValue.String(NormalizeSpace(StringArg(context, 0)));
             case XFn.Translate: return XValue.String(Translate(Str(context, 0), Str(context, 1), Str(context, 2)));
             case XFn.Boolean: return XValue.Boolean(_args[0].EvalBoolean(context));
@@ -155,12 +155,29 @@ internal sealed class XFunctionCall : XExpr
         return nodes.Count > 0 ? nodes[0] : null;
     }
 
-    // XPath round(): halves round towards positive infinity; NaN, infinities and zeros stay.
+    // XPath round(): halves round towards positive infinity; NaN, infinities, zeros, and exact
+    // integers stay untouched without IEEE 754 double-rounding from x + 0.5.
     internal static double Round(double x)
     {
         if (double.IsNaN(x) || double.IsInfinity(x) || x == 0) return x;
+        if (Math.Abs(x) >= 4503599627370496.0) return x; // >= 2^52 is already an exact integer
         if (x < 0 && x >= -0.5) return -0.0;
-        return Math.Floor(x + 0.5);
+        double f = Math.Floor(x);
+        return x - f >= 0.5 ? f + 1.0 : f;
+    }
+
+    private static bool HasSurrogate(string s)
+    {
+        foreach (char c in s) if (char.IsSurrogate(c)) return true;
+        return false;
+    }
+
+    private static int StringLength(string s)
+    {
+        if (!HasSurrogate(s)) return s.Length;
+        int count = 0;
+        foreach (var _ in s.EnumerateRunes()) count++;
+        return count;
     }
 
     private string Substring(in XContext context)
@@ -169,12 +186,28 @@ internal sealed class XFunctionCall : XExpr
         double start = Round(_args[1].Eval(context).AsNumber());
         double end = _args.Length > 2 ? start + Round(_args[2].Eval(context).AsNumber()) : double.PositiveInfinity;
         if (double.IsNaN(start) || double.IsNaN(end)) return string.Empty;
-        // Characters at 1-based positions p with start <= p < end.
-        double first = Math.Max(start, 1);
-        double last = Math.Min(end, s.Length + 1);
-        if (last <= first) return string.Empty;
-        int from = (int)first - 1;
-        return s.Substring(from, (int)last - 1 - from);
+
+        if (!HasSurrogate(s))
+        {
+            double first = Math.Max(start, 1);
+            double last = Math.Min(end, s.Length + 1);
+            if (last <= first) return string.Empty;
+            int from = (int)first - 1;
+            return s.Substring(from, (int)last - 1 - from);
+        }
+
+        // XPath 1.0 §4.2 counts Unicode characters (scalar values), not UTF-16 code units.
+        double firstRune = Math.Max(start, 1);
+        if (end <= firstRune) return string.Empty;
+        var sb = new StringBuilder();
+        int pos = 1;
+        foreach (var rune in s.EnumerateRunes())
+        {
+            if (pos >= firstRune && pos < end) sb.Append(rune);
+            pos++;
+            if (pos >= end) break;
+        }
+        return sb.ToString();
     }
 
     internal static string NormalizeSpace(string s)
@@ -202,14 +235,31 @@ internal sealed class XFunctionCall : XExpr
     private static string Translate(string s, string from, string to)
     {
         if (from.Length == 0) return s;
-        var sb = new StringBuilder(s.Length);
-        foreach (char c in s)
+        if (!HasSurrogate(s) && !HasSurrogate(from) && !HasSurrogate(to))
         {
-            int i = from.IndexOf(c);
-            if (i < 0) sb.Append(c);
-            else if (i < to.Length) sb.Append(to[i]);
+            var sb = new StringBuilder(s.Length);
+            foreach (char c in s)
+            {
+                int i = from.IndexOf(c);
+                if (i < 0) sb.Append(c);
+                else if (i < to.Length) sb.Append(to[i]);
+            }
+            return sb.ToString();
         }
-        return sb.ToString();
+
+        var fromRunes = new List<Rune>(from.Length);
+        foreach (var r in from.EnumerateRunes()) fromRunes.Add(r);
+        var toRunes = new List<Rune>(to.Length);
+        foreach (var r in to.EnumerateRunes()) toRunes.Add(r);
+
+        var outSb = new StringBuilder(s.Length);
+        foreach (var r in s.EnumerateRunes())
+        {
+            int i = fromRunes.IndexOf(r);
+            if (i < 0) outSb.Append(r);
+            else if (i < toRunes.Count) outSb.Append(toRunes[i]);
+        }
+        return outSb.ToString();
     }
 
     private static bool Lang(XNode context, string language)
@@ -236,15 +286,21 @@ internal sealed class XFunctionCall : XExpr
 
         var result = new List<XNode>();
         if (ids.Count == 0) return XValue.Set(result);
+
         var root = XPathNodes.Root(context.Node.Node);
+        var idLookup = ids.GetAlternateLookup<ReadOnlySpan<char>>();
         var found = new HashSet<string>(StringComparer.Ordinal);
-        var all = new List<XNode>();
-        XPathNodes.CollectDescendants(root, new XNodeTest(XTestKind.AnyName), all, includeSelf: false);
-        foreach (var n in all)
+        var foundLookup = found.GetAlternateLookup<ReadOnlySpan<char>>();
+        var walker = new Node.ElementWalker(root);
+        for (var e = walker.Next(); e is not null; e = walker.Next())
         {
             // The first element with a given id wins, as getElementById does.
-            if (n.Node is Element e && e.GetAttribute("id") is { } id && ids.Contains(id) && found.Add(id))
-                result.Add(n);
+            if (e.ReadAttributes.TryGetSpan("id", out var idSpan) && !idSpan.IsEmpty &&
+                idLookup.Contains(idSpan) && foundLookup.Add(idSpan))
+            {
+                result.Add(new XNode(e));
+                if (found.Count == ids.Count) break;
+            }
         }
         return XValue.Set(result);
     }

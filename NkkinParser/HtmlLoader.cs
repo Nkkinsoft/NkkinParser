@@ -195,7 +195,9 @@ public static class HtmlLoader
             }
         }
 
-        if (body.Length == 0) return false;
+        // Without cf-mitigated: challenge, body markers only indicate an interstitial on error statuses
+        // (e.g. 403/503), avoiding false positives on 200 OK pages behind Cloudflare that mention the phrases.
+        if (response.IsSuccessStatusCode || body.Length == 0) return false;
 
         string sample = System.Text.Encoding.UTF8.GetString(body[..Math.Min(body.Length, 32 * 1024)]);
         return sample.Contains("cf-chl-", StringComparison.OrdinalIgnoreCase) ||

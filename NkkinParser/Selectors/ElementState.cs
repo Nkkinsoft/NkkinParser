@@ -89,7 +89,7 @@ internal static class ElementState
                 if (dir.Equals("ltr", StringComparison.OrdinalIgnoreCase)) return !rtl;
                 if (dir.Equals("auto", StringComparison.OrdinalIgnoreCase)) return AutoIsRtl(e) == rtl;
             }
-            else if (e.Namespace == ElementNamespace.Html && e.TagName == "bdi")
+            if (e.Namespace == ElementNamespace.Html && e.TagName == "bdi")
             {
                 return AutoIsRtl(e) == rtl;
             }
@@ -99,15 +99,78 @@ internal static class ElementState
 
     private static bool AutoIsRtl(Element element)
     {
-        ReadOnlySpan<char> text = element.TagName is "input" or "textarea" && element.Namespace == ElementNamespace.Html
-            ? (element.TagName == "input" ? (element.ReadAttributes.TryGetSpan("value", out var v) ? v : default) : element.TextContent)
-            : element.TextContent;
+        if (element.Namespace == ElementNamespace.Html)
+        {
+            if (element.TagName == "input")
+                return element.ReadAttributes.TryGetSpan("value", out var v) && FirstStrongIsRtl(v) == true;
+            if (element.TagName == "textarea")
+            {
+                for (var child = element.FirstChild; child is not null; child = child.NextSibling)
+                {
+                    if (child is Text text && FirstStrongIsRtl(text.Data) is { } rtl) return rtl;
+                }
+                return false;
+            }
+        }
+
+        // HTML spec: walk descendant text nodes iteratively, skipping <script>, <style>, <textarea>,
+        // <bdi>, <template>, and any descendant with a valid dir attribute (ltr, rtl, auto).
+        Node? node = element.FirstChild;
+        while (node is not null)
+        {
+            bool enterChildren = true;
+            if (node is Text text)
+            {
+                if (FirstStrongIsRtl(text.Data) is { } rtl) return rtl;
+                enterChildren = false;
+            }
+            else if (node is Element child)
+            {
+                if (child.IsTemplate ||
+                    (child.Namespace == ElementNamespace.Html && child.TagName is "bdi" or "script" or "style" or "textarea") ||
+                    HasValidDirAttribute(child))
+                {
+                    enterChildren = false;
+                }
+            }
+            else
+            {
+                enterChildren = false;
+            }
+
+            if (enterChildren && node.FirstChild is { } first)
+            {
+                node = first;
+                continue;
+            }
+
+            while (node is not null && !ReferenceEquals(node, element))
+            {
+                if (node.NextSibling is { } next) { node = next; break; }
+                node = node.Parent;
+            }
+            if (ReferenceEquals(node, element)) break;
+        }
+        return false;
+    }
+
+    private static bool HasValidDirAttribute(Element element)
+    {
+        if (!element.ReadAttributes.TryGetSpan("dir", out var dir)) return false;
+        dir = dir.Trim();
+        return dir.Equals("ltr", StringComparison.OrdinalIgnoreCase)
+            || dir.Equals("rtl", StringComparison.OrdinalIgnoreCase)
+            || dir.Equals("auto", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool? FirstStrongIsRtl(ReadOnlySpan<char> text)
+    {
         foreach (char c in text)
         {
             if (c is >= '\u0590' and <= '\u08FF' or >= '\uFB1D' and <= '\uFDFF' or >= '\uFE70' and <= '\uFEFF') return true;
             if (char.IsLetter(c)) return false;
         }
-        return false;
+        return null;
     }
 
     // :heading and :heading(levels): an HTML h1-h6, optionally only the given levels ("1,2").
