@@ -43,7 +43,7 @@
     <Deterministic>true</Deterministic>
     <EnablePackageValidation>true</EnablePackageValidation>
     <!-- Compare the public API with the last published package: a release must only add to it. -->
-    <PackageValidationBaselineVersion>4.2.2</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>4.3.0</PackageValidationBaselineVersion>
 
     <!-- XML docs for the public API. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
