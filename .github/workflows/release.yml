@@ -51,7 +51,7 @@ jobs:
       - name: Pack (validates the public API against the baseline version)
         run: dotnet pack NkkinParser/NkkinParser.csproj -c Release -o artifacts
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nuget-packages
           path: artifacts/*
