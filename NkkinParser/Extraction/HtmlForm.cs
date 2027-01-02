@@ -211,23 +211,25 @@ public sealed class HtmlForm
 
         var fields = ImmutableArray.CreateBuilder<FormField>();
         string? formId = form.GetAttribute("id");
-        // Only walk the whole document when the form has an id that external form="id" controls can target.
-        Node scope = !string.IsNullOrEmpty(formId) && document is not null ? document : form;
+        // Only walk the whole document when this form is the first element owning its id.
+        bool ownsFormId = !string.IsNullOrEmpty(formId) && document is not null
+            && ReferenceEquals(document.GetElementById(formId), form);
+        Node scope = ownsFormId ? document! : form;
         var walker = new Node.ElementWalker(scope);
         for (var e = walker.Next(); e is not null; e = walker.Next())
         {
             if (e.Namespace != ElementNamespace.Html || e.TagName is not ("input" or "select" or "textarea" or "button")) continue;
-            if (!IsOwnedBy(e, form, formId)) continue;
+            if (!IsOwnedBy(e, form, ownsFormId ? formId : null)) continue;
             fields.Add(FormField.Read(e));
         }
         return new HtmlForm(form, actionUrl, method, encoding, fields.DrainToImmutable());
     }
 
     // The form owner: the form that the form attribute names, else the nearest form ancestor.
-    private static bool IsOwnedBy(Element control, Element form, string? formId)
+    private static bool IsOwnedBy(Element control, Element form, string? ownedFormId)
     {
         var named = control.GetAttribute("form");
-        if (named is not null) return formId is { Length: > 0 } && named == formId;
+        if (named is not null) return ownedFormId is { Length: > 0 } && named == ownedFormId;
         for (var ancestor = control.Parent as Element; ancestor is not null; ancestor = ancestor.Parent as Element)
             if (ancestor.TagName == "form" && ancestor.Namespace == ElementNamespace.Html) return ReferenceEquals(ancestor, form);
         return false;
@@ -307,13 +309,14 @@ public sealed class FormField
             if (Kind != FormFieldKind.Select) yield break;
             if (Type == "select")
             {
-                // HTML spec: in a single-choice select, the last selected option wins.
+                // HTML spec: in a single-choice select, the last selected option wins (even if disabled,
+                // in which case it stays selected and submits nothing rather than falling back).
                 for (int i = Options.Length - 1; i >= 0; i--)
                 {
                     var option = Options[i];
-                    if (option.IsSelected && !option.IsDisabled)
+                    if (option.IsSelected)
                     {
-                        yield return option.Value;
+                        if (!option.IsDisabled) yield return option.Value;
                         yield break;
                     }
                 }

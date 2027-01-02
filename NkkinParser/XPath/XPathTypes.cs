@@ -143,10 +143,44 @@ internal static class XPathConvert
         string text = value.ToString("R", CultureInfo.InvariantCulture);
         if (text.Contains('E'))
         {
-            try { text = ((decimal)value).ToString(CultureInfo.InvariantCulture); }
-            catch (OverflowException) { text = value.ToString("F0", CultureInfo.InvariantCulture); }
+            return ExpandScientific(text);
         }
         return text;
+    }
+
+    private static string ExpandScientific(string text)
+    {
+        int e = text.IndexOf('E');
+        if (e < 0) return text;
+        bool neg = text[0] == '-';
+        ReadOnlySpan<char> mantissa = text.AsSpan(neg ? 1 : 0, e - (neg ? 1 : 0));
+        int exp = int.Parse(text.AsSpan(e + 1), CultureInfo.InvariantCulture);
+
+        int dot = mantissa.IndexOf('.');
+        string digits = dot < 0 ? mantissa.ToString() : string.Concat(mantissa[..dot], mantissa[(dot + 1)..]);
+        int intDigits = dot < 0 ? mantissa.Length : dot;
+        int newPoint = intDigits + exp;
+
+        var sb = new System.Text.StringBuilder(digits.Length + Math.Abs(exp) + 4);
+        if (neg) sb.Append('-');
+        if (newPoint <= 0)
+        {
+            sb.Append("0.");
+            sb.Append('0', -newPoint);
+            sb.Append(digits);
+        }
+        else if (newPoint >= digits.Length)
+        {
+            sb.Append(digits);
+            sb.Append('0', newPoint - digits.Length);
+        }
+        else
+        {
+            sb.Append(digits, 0, newPoint);
+            sb.Append('.');
+            sb.Append(digits, newPoint, digits.Length - newPoint);
+        }
+        return sb.ToString();
     }
 
     // XPath 1.0 string -> number: optional whitespace, optional '-', digits with an optional '.', whitespace.

@@ -18,8 +18,8 @@
     <!-- Package metadata -->
     <PackageId>NkkinParser</PackageId>
     <Title>NkkinParser</Title>
-    <Version>4.2.2</Version>
-    <PackageReleaseNotes>4.2.2: the whitespace pass after parsing stays linear (long runs of spaces between inline tags took seconds); attribute selectors compare HTML's case-insensitive attribute values (type, lang, dir, rel, ...) like browsers; the meta charset prescan skips other tags' attributes; XPath document-order sorting stays linear on deep trees; faster indexed selector lists. No API changes. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
+    <Version>4.3.0</Version>
+    <PackageReleaseNotes>4.3.0: class and id selectors compare as browsers do, exactly in documents with &lt;!DOCTYPE html&gt; and ASCII case-insensitively in quirks mode; GetElementsByClassName and DocumentIndex class lookups follow the same rule; ClassList, HasClass, AddClass, RemoveClass and ToggleClass compare exactly, as classList does. No API changes. See https://github.com/Nkkinsoft/NkkinParser/blob/main/CHANGELOG.md.</PackageReleaseNotes>
     <Authors>Nkkinsoft</Authors>
     <Owners>Nkkinsoft</Owners>
     <Copyright>Copyright (c) 2026 Nkkinsoft</Copyright>
@@ -43,7 +43,7 @@
     <Deterministic>true</Deterministic>
     <EnablePackageValidation>true</EnablePackageValidation>
     <!-- Compare the public API with the last published package: a release must only add to it. -->
-    <PackageValidationBaselineVersion>4.2.1</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>4.2.2</PackageValidationBaselineVersion>
 
     <!-- XML docs for the public API. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

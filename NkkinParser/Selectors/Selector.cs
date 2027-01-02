@@ -33,6 +33,10 @@ public readonly record struct AttributeFilter(string Name, string Value, Attribu
     // elements (type, lang, dir, rel, ...): [type=checkbox] matches type="Checkbox", as in browsers.
     // Set by the parser; an explicit "s" flag leaves it off.
     internal bool HtmlCaseInsensitive { get; init; }
+
+    // A second id in one compound (#a#b), kept as an [id=b] filter: an id selector, so it follows the
+    // document's quirks mode like the first.
+    internal bool IdSelector { get; init; }
 }
 
 /// <summary>The supported pseudo-classes.</summary>

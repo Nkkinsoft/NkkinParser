@@ -117,10 +117,11 @@ public static class QueryValueExtensions
 
         if (start is null) return null;
         var compiled = DocumentExtensions.Compile(selector);
+        var state = compiled.CreateMatchState(start);
         Element? node = start;
         while (node is not null)
         {
-            if (!ReferenceEquals(node, scope) && compiled.MatchesWithScope(node, scope) &&
+            if (!ReferenceEquals(node, scope) && compiled.MatchesWithScope(node, scope, state) &&
                 TryGetFirstValue(node, branch, out var value))
             {
                 return value;

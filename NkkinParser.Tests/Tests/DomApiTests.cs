@@ -24,7 +24,8 @@ public class DomApiTests
 
         Assert.Equal("list", ul.Id);
         Assert.Equal(new[] { "a", "b" }, ul.ClassList);
-        Assert.True(ul.HasClass("B"));
+        Assert.True(ul.HasClass("b"));
+        Assert.False(ul.HasClass("B"));
         Assert.Equal(3, ul.ChildElementCount);
         Assert.Equal("1", ul.FirstElementChild!.TextContent);
         Assert.Equal("3", ul.LastElementChild!.TextContent);
@@ -92,7 +93,9 @@ public class DomApiTests
         p.AddClass("c");
         p.AddClass("a");
         Assert.Equal(new[] { "a", "b", "c" }, p.ClassList);
-        p.RemoveClass("B");
+        p.RemoveClass("B"); // class names compare exactly, as classList does: nothing to remove
+        Assert.Equal(new[] { "a", "b", "c" }, p.ClassList);
+        p.RemoveClass("b");
         Assert.Equal("a c", p.ClassName);
         Assert.Same(p, doc.QuerySelector(".c"));
     }

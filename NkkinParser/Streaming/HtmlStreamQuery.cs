@@ -19,7 +19,7 @@ public readonly ref struct StreamMatch
     private readonly ElementNamespace _contextNamespace;
     private readonly bool _quirks;
 
-    internal StreamMatch(ReadOnlySpan<char> outerHtml, Element element, int index, string contextTag, ElementNamespace contextNamespace, bool quirks)
+    internal StreamMatch(ReadOnlySpan<char> outerHtml, Element element, int index, string contextTag, ElementNamespace contextNamespace, bool quirks, int earliestOpenMatchIndex = int.MaxValue)
     {
         _quirks = quirks;
         OuterHtml = outerHtml;
@@ -27,7 +27,10 @@ public readonly ref struct StreamMatch
         Index = index;
         _contextTag = contextTag;
         _contextNamespace = contextNamespace;
+        EarliestOpenMatchIndex = earliestOpenMatchIndex;
     }
+
+    internal int EarliestOpenMatchIndex { get; }
 
     /// <summary>The source markup of the element, from its start tag to its end tag (or to where it was implicitly closed).</summary>
     public ReadOnlySpan<char> OuterHtml { get; }
@@ -233,12 +236,12 @@ public static class HtmlStreamQuery
             return found;
         }
 
-        // OwnText: stop as soon as we see a match with a direct text child; keep earliest match index if nested.
+        // OwnText: stop as soon as we see a match with a direct text child and no earlier match remains open.
         string? firstOwnText = null;
         int bestIndex = int.MaxValue;
         StreamQueryEngine.Run(html, selector, StreamQueryEngine.Mode.Capture, match =>
         {
-            if (match.Index >= bestIndex) return true;
+            if (match.Index >= bestIndex) return match.EarliestOpenMatchIndex < bestIndex;
             var el = match.ToElement();
             for (var child = el.FirstChild; child is not null; child = child.NextSibling)
             {
@@ -246,10 +249,10 @@ public static class HtmlStreamQuery
                 {
                     firstOwnText = text.Data;
                     bestIndex = match.Index;
-                    return match.Index != 0;
+                    return match.EarliestOpenMatchIndex < bestIndex;
                 }
             }
-            return true;
+            return bestIndex == int.MaxValue || match.EarliestOpenMatchIndex < bestIndex;
         });
         return firstOwnText;
     }
@@ -318,6 +321,8 @@ internal sealed class StreamQueryEngine
     // Decided by the first token that leaves the parser's "initial" mode: no DOCTYPE, or a legacy one, is full
     // quirks mode, where a <table> does not close an open <p>.
     internal bool? _quirks;
+    private object? _matchState;
+    private bool _matchStateInitialized;
     // Open HTML p/a/select/li/dd-dt counts, so the scope scans for them are skipped when none is
     // open (otherwise deeply nested input costs O(depth) per tag).
     private int _openP, _openA, _openSelect, _openLi, _openDdDt;
@@ -368,7 +373,9 @@ internal sealed class StreamQueryEngine
                     string name = interner.InternLowercase(HtmlUtils.ExtractTagName(token.Value));
                     attributes.Clear();
                     tokenizer.GetAttributes(token, attributes, interner);
+                    bool allowRawText = tokenizer.AllowRawText;
                     engine.StartTag(name, attributes, HtmlUtils.IsSelfClosingStartTag(token.Value), start, end);
+                    if (allowRawText && name == "plaintext") tokenizer.SwitchToPlaintext();
                     break;
                 }
                 case HtmlTokenKind.TagEnd:
@@ -395,14 +402,33 @@ internal sealed class StreamQueryEngine
         return handler is null ? engine._matches : reported;
     }
 
+    private int EarliestOpenMatchIndex()
+    {
+        int earliest = int.MaxValue;
+        for (int i = 0; i < _stack.Count; i++)
+        {
+            int idx = _stack[i].MatchIndex;
+            if (idx >= 0 && idx < earliest) earliest = idx;
+        }
+        return earliest;
+    }
+
     private bool Report(ReadOnlySpan<char> source, StreamMatchHandler? handler, ref int reported)
     {
-        foreach (var closed in _closed)
+        int earliestOpen = EarliestOpenMatchIndex();
+        for (int ci = 0; ci < _closed.Count; ci++)
         {
             if (handler is null) continue;
+            var closed = _closed[ci];
+            int earliestRemaining = earliestOpen;
+            for (int r = ci + 1; r < _closed.Count; r++)
+            {
+                int idx = _closed[r].Open.MatchIndex;
+                if (idx >= 0 && idx < earliestRemaining) earliestRemaining = idx;
+            }
             reported++;
             var open = closed.Open;
-            var match = new StreamMatch(source[open.Start..closed.End], open.Element, open.MatchIndex, closed.ContextTag, closed.ContextNamespace, _quirks == true);
+            var match = new StreamMatch(source[open.Start..closed.End], open.Element, open.MatchIndex, closed.ContextTag, closed.ContextNamespace, _quirks == true, earliestRemaining);
             if (!handler(match))
             {
                 ReleaseClosed();
@@ -448,7 +474,9 @@ internal sealed class StreamQueryEngine
                 {
                     switch (pseudo.Type)
                     {
-                        case PseudoClassType.FirstChild or PseudoClassType.NthChild or PseudoClassType.FirstOfType or PseudoClassType.NthOfType:
+                        case PseudoClassType.FirstChild or PseudoClassType.NthChild or PseudoClassType.FirstOfType or PseudoClassType.NthOfType
+                            or PseudoClassType.Disabled or PseudoClassType.Enabled or PseudoClassType.ReadWrite or PseudoClassType.ReadOnly
+                            or PseudoClassType.InRange or PseudoClassType.OutOfRange:
                             siblings = true;
                             break;
                         case PseudoClassType.LastChild or PseudoClassType.LastOfType or PseudoClassType.NthLastChild
@@ -482,8 +510,14 @@ internal sealed class StreamQueryEngine
         Node parent = Current ?? (Node)_document;
         parent.AppendChildUnchecked(element);
 
+        if (!_matchStateInitialized)
+        {
+            _matchState = _selector.CreateMatchState(_quirks == true);
+            _matchStateInitialized = true;
+        }
+
         int matchIndex = -1;
-        if (_templates == 0 && _selector.Matches(element))
+        if (_templates == 0 && _selector.MatchesWithScope(element, null, _matchState))
         {
             matchIndex = _matches++;
             if (_onStart is not null && !_onStart(element)) _stopped = true;

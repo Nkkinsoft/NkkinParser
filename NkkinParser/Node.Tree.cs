@@ -162,8 +162,9 @@ public abstract partial class Node
 
     /// <summary>
     /// The descendant elements that have every class in <paramref name="classNames"/> (separated by HTML
-    /// whitespace; compared case-insensitively like the selector engine), in document order. An empty list
-    /// matches nothing. Template content is skipped.
+    /// whitespace), in document order. As in browsers and like class selectors, classes compare exactly,
+    /// or ASCII case-insensitively when the document is in quirks mode. An empty list matches nothing.
+    /// Template content is skipped.
     /// </summary>
     public ImmutableArray<Element> GetElementsByClassName(string classNames)
     {
@@ -171,6 +172,7 @@ public abstract partial class Node
         var wanted = HtmlUtils.SplitClassList(classNames);
         if (wanted.Length == 0) return ImmutableArray<Element>.Empty;
 
+        bool quirks = (this as Document ?? OwnerDocument) is { IsQuirksMode: true };
         var result = ImmutableArray.CreateBuilder<Element>();
         var walker = new ElementWalker(this);
         for (var e = walker.Next(); e is not null; e = walker.Next())
@@ -179,7 +181,7 @@ public abstract partial class Node
             bool match = true;
             foreach (var cls in wanted)
             {
-                if (!HtmlUtils.ClassListContains(value, cls, StringComparison.OrdinalIgnoreCase)) { match = false; break; }
+                if (!HtmlUtils.AttributeWordContains(value, cls, quirks)) { match = false; break; }
             }
             if (match) result.Add(e);
         }

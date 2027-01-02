@@ -108,8 +108,7 @@ public static class EncodingDetector
                 StartsWithAsciiCaseInsensitive(snippet.Slice(pos), MetaTagLower) &&
                 IsMetaTagBoundary(snippet[pos + MetaTagLower.Length]))
             {
-                int afterName = pos + MetaTagLower.Length;
-                int closeOffset = FindMetaTagEnd(snippet, afterName);
+                int closeOffset = SkipTag(snippet, pos + 1);
                 if (closeOffset < 0) break;
                 var tagBytes = snippet.Slice(pos, closeOffset - pos + 1);
                 var charsetName = GetMetaCharset(tagBytes);
@@ -192,28 +191,6 @@ public static class EncodingDetector
     private static bool IsMetaTagBoundary(byte value) =>
         value is (byte)' ' or (byte)'\t' or (byte)'\n' or (byte)'\r' or (byte)'\f' or (byte)'/' or (byte)'>';
 
-    private static int FindMetaTagEnd(ReadOnlySpan<byte> bytes, int start)
-    {
-        byte quote = 0;
-        for (int i = start; i < bytes.Length; i++)
-        {
-            byte value = bytes[i];
-            if (quote != 0)
-            {
-                if (value == quote) quote = 0;
-            }
-            else if (value is (byte)'\'' or (byte)'"')
-            {
-                quote = value;
-            }
-            else if (value == (byte)'>')
-            {
-                return i;
-            }
-        }
-        return -1;
-    }
-
     private static string? GetMetaCharset(ReadOnlySpan<byte> tagBytes)
     {
         var tag = Encoding.ASCII.GetString(tagBytes);
@@ -272,22 +249,41 @@ public static class EncodingDetector
         if (!string.Equals(httpEquiv?.Trim(), "content-type", StringComparison.OrdinalIgnoreCase) || content is null)
             return null;
 
-        ReadOnlySpan<char> parameters = content.AsSpan();
-        int start = 0;
-        while (start <= parameters.Length)
+        return ExtractCharsetFromContent(content.AsSpan());
+    }
+
+    // WHATWG "algorithm for extracting a character encoding from a meta element".
+    internal static string? ExtractCharsetFromContent(ReadOnlySpan<char> content)
+    {
+        int i = 0;
+        while (i < content.Length)
         {
-            int separator = parameters.Slice(start).IndexOf(';');
-            var part = (separator < 0 ? parameters.Slice(start) : parameters.Slice(start, separator)).Trim();
-            int equals = part.IndexOf('=');
-            if (equals >= 0 && part[..equals].Trim().Equals("charset", StringComparison.OrdinalIgnoreCase))
+            int found = content.Slice(i).IndexOf("charset", StringComparison.OrdinalIgnoreCase);
+            if (found < 0) return null;
+            int pos = i + found + "charset".Length;
+            while (pos < content.Length && HtmlUtils.IsHtmlSpace(content[pos])) pos++;
+            if (pos >= content.Length || content[pos] != '=')
             {
-                var value = part[(equals + 1)..].Trim();
-                if (value.Length >= 2 && value[0] is '"' or '\'' && value[^1] == value[0])
-                    value = value[1..^1];
-                return value.ToString();
+                i = i + found + "charset".Length;
+                continue;
             }
-            if (separator < 0) break;
-            start += separator + 1;
+            pos++;
+            while (pos < content.Length && HtmlUtils.IsHtmlSpace(content[pos])) pos++;
+            if (pos >= content.Length) return null;
+
+            if (content[pos] is '"' or '\'')
+            {
+                char quote = content[pos++];
+                int close = content.Slice(pos).IndexOf(quote);
+                if (close < 0) return null;
+                var quoted = content.Slice(pos, close).Trim();
+                return quoted.IsEmpty ? null : quoted.ToString();
+            }
+
+            int end = pos;
+            while (end < content.Length && content[end] != ';' && !HtmlUtils.IsHtmlSpace(content[end])) end++;
+            var unquoted = content.Slice(pos, end - pos);
+            return unquoted.IsEmpty ? null : unquoted.ToString();
         }
         return null;
     }

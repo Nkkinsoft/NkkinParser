@@ -343,7 +343,7 @@ internal sealed partial class ArticleExtractor
             if (colon > 0)
             {
                 var prop = decl.Slice(0, colon).Trim();
-                var val = decl.Slice(colon + 1).Trim();
+                var val = StripCssImportant(decl.Slice(colon + 1));
                 if ((prop.Equals("display", StringComparison.OrdinalIgnoreCase) && val.Equals("none", StringComparison.OrdinalIgnoreCase)) ||
                     (prop.Equals("visibility", StringComparison.OrdinalIgnoreCase) && val.Equals("hidden", StringComparison.OrdinalIgnoreCase)))
                     return true;
@@ -352,6 +352,15 @@ internal sealed partial class ArticleExtractor
             i += semi + 1;
         }
         return false;
+    }
+
+    private static ReadOnlySpan<char> StripCssImportant(ReadOnlySpan<char> value)
+    {
+        value = value.Trim();
+        int bang = value.IndexOf('!');
+        if (bang >= 0 && value.Slice(bang + 1).Trim().Equals("important", StringComparison.OrdinalIgnoreCase))
+            value = value.Slice(0, bang).Trim();
+        return value;
     }
 
     private static bool IsUnlikely(Element e)

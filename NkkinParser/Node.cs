@@ -519,20 +519,20 @@ public sealed partial class Element : Node
         set => SetAttribute("class", value);
     }
 
-    /// <summary>The individual class names, split on HTML whitespace (duplicates removed, order kept).</summary>
+    /// <summary>The individual class names, split on HTML whitespace (exact duplicates removed, order kept), as <c>classList</c> lists them.</summary>
     public IReadOnlyList<string> ClassList
     {
         get
         {
             if (!ReadAttributes.TryGetSpan("class", out var value) || value.IsEmpty) return [];
             var parts = HtmlUtils.SplitClassList(value.ToString());
-            return parts.Length < 2 ? parts : parts.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            return parts.Length < 2 ? parts : parts.Distinct(StringComparer.Ordinal).ToArray();
         }
     }
 
-    /// <summary>True if the <c>class</c> attribute contains <paramref name="className"/> (case-insensitive, like the selector engine).</summary>
+    /// <summary>True if the <c>class</c> attribute contains <paramref name="className"/>, compared exactly as <c>classList.contains</c> does.</summary>
     public bool HasClass(string className) =>
-        ReadAttributes.TryGetSpan("class", out var value) && HtmlUtils.ClassListContains(value, className, StringComparison.OrdinalIgnoreCase);
+        ReadAttributes.TryGetSpan("class", out var value) && HtmlUtils.ClassListContains(value, className, StringComparison.Ordinal);
 
     /// <summary>Adds <paramref name="className"/> to the <c>class</c> attribute if it is not there yet.</summary>
     public void AddClass(string className)
@@ -547,7 +547,7 @@ public sealed partial class Element : Node
     public void RemoveClass(string className)
     {
         if (!HasClass(className)) return;
-        var kept = HtmlUtils.SplitClassList(ClassName).Where(c => !c.Equals(className, StringComparison.OrdinalIgnoreCase));
+        var kept = HtmlUtils.SplitClassList(ClassName).Where(c => !c.Equals(className, StringComparison.Ordinal));
         SetAttribute("class", string.Join(' ', kept));
     }
 
@@ -650,10 +650,7 @@ public sealed partial class Element : Node
     /// <summary>This element or its nearest ancestor that matches <paramref name="selector"/>, or null.</summary>
     public Element? Closest(string selector)
     {
-        var compiled = DocumentExtensions.Compile(selector);
-        for (Element? e = this; e != null; e = e.Parent as Element)
-            if (compiled.MatchesScoped(e, this)) return e;
-        return null;
+        return DocumentExtensions.Compile(selector).Closest(this);
     }
 
     /// <summary>

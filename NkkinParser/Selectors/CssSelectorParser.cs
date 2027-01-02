@@ -10,7 +10,7 @@ public sealed class CssSelectorParser
     /// <summary>Parses a comma-separated selector list into one chain per branch.</summary>
     public static Selector[] ParseList(ReadOnlySpan<char> selector) => ParseList(selector, 0);
 
-    private static Selector[] ParseList(ReadOnlySpan<char> selector, int nestingDepth)
+    private static Selector[] ParseList(ReadOnlySpan<char> selector, int nestingDepth, bool forgiving = false)
     {
         if (nestingDepth > MaxNestingDepth) return Array.Empty<Selector>();
         selector = selector.Trim();
@@ -55,21 +55,21 @@ public sealed class CssSelectorParser
                     parenDepth--;
                     break;
                 case ',' when bracketDepth == 0 && parenDepth == 0:
-                    if (!AddChain(results, selector.Slice(start, i - start), nestingDepth)) return Array.Empty<Selector>();
+                    if (!AddChain(results, selector.Slice(start, i - start), nestingDepth, forgiving)) return Array.Empty<Selector>();
                     start = i + 1;
                     break;
             }
         }
 
         if (inQuote != '\0' || bracketDepth != 0 || parenDepth != 0 ||
-            !AddChain(results, selector.Slice(start), nestingDepth))
+            !AddChain(results, selector.Slice(start), nestingDepth, forgiving))
             return Array.Empty<Selector>();
         return results.ToArray();
 
-        static bool AddChain(List<Selector> results, ReadOnlySpan<char> part, int depth)
+        static bool AddChain(List<Selector> results, ReadOnlySpan<char> part, int depth, bool forgiving)
         {
             var chain = ParseChain(part, depth);
-            if (chain is null) return false;
+            if (chain is null) return forgiving;
             results.Add(chain);
             return true;
         }
@@ -228,7 +228,7 @@ public sealed class CssSelectorParser
                 if (id.Length == 0)
                     id = nextId;
                 else if (!string.Equals(id, nextId, StringComparison.Ordinal))
-                    attributes.Add(new AttributeFilter("id", nextId, AttributeOperator.Equals));
+                    attributes.Add(new AttributeFilter("id", nextId, AttributeOperator.Equals) { IdSelector = true });
             }
             else if (c == '.')
             {
@@ -384,8 +384,12 @@ public sealed class CssSelectorParser
                     }
                     else if (name is "not" or "is" or "where" or "matches" or "any")
                     {
-                        // These take a selector list, e.g. :not(.a, .b), :is(h1, h2).
-                        var inner = ParseList(arg.AsSpan(), nestingDepth + 1);
+                        // :is() and :where() take forgiving selector lists (invalid branches are dropped);
+                        // :not() is unforgiving.
+                        bool forgiving = name is "is" or "where" or "matches" or "any";
+                        var inner = forgiving
+                            ? ParseList(arg.AsSpan(), nestingDepth + 1, forgiving: true)
+                            : ParseList(arg.AsSpan(), nestingDepth + 1);
                         if (inner.Length == 0)
                         {
                             pseudoClasses.Add(new PseudoClassFilter(PseudoClassType.Unsupported, name));
@@ -400,7 +404,10 @@ public sealed class CssSelectorParser
                     }
                     else if (name == "has")
                     {
-                        pseudoClasses.Add(new PseudoClassFilter(PseudoClassType.Has, arg, InnerSelectors: ParseRelativeList(arg, nestingDepth + 1)));
+                        var inner = ParseRelativeList(arg, nestingDepth + 1);
+                        pseudoClasses.Add(inner.Length == 0
+                            ? new PseudoClassFilter(PseudoClassType.Unsupported, name)
+                            : new PseudoClassFilter(PseudoClassType.Has, arg, InnerSelectors: inner));
                     }
                     else if (name == "contains")
                     {
@@ -411,16 +418,10 @@ public sealed class CssSelectorParser
                         // The arguments are kept as one normalised comma-separated string, read without
                         // allocating at match time: "en,de-*" for :lang, "rtl" for :dir, "1,2" for :heading.
                         var type = name switch { "lang" => PseudoClassType.Lang, "dir" => PseudoClassType.Dir, _ => PseudoClassType.Heading };
-                        var parts = arg.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                            .Select(part => Unquote(part).Trim().ToLowerInvariant());
-                        string normalized = string.Join(',', parts);
-                        bool valid = type switch
-                        {
-                            PseudoClassType.Dir => normalized is "ltr" or "rtl",
-                            PseudoClassType.Heading => normalized.Split(',').All(level => level is "1" or "2" or "3" or "4" or "5" or "6"),
-                            _ => normalized.Length > 0,
-                        };
-                        pseudoClasses.Add(valid ? new PseudoClassFilter(type, normalized) : new PseudoClassFilter(PseudoClassType.Unsupported, name));
+                        if (TryNormalizePseudoArg(type, arg, out string normalized))
+                            pseudoClasses.Add(new PseudoClassFilter(type, normalized));
+                        else
+                            pseudoClasses.Add(new PseudoClassFilter(PseudoClassType.Unsupported, name));
                     }
                     else
                     {
@@ -526,11 +527,12 @@ public sealed class CssSelectorParser
         return result;
     }
 
-    // :has() takes relative selectors ("> a", "+ p", "img"); each is anchored at :scope so that
-    // matching can require the chain to start at the element being tested.
+    // :has() takes an unforgiving relative selector list ("> a", "+ p", "img"); each branch is
+    // anchored at :scope so that matching can require the chain to start at the element being tested.
     private static Selector[] ParseRelativeList(string arg, int nestingDepth)
     {
         if (nestingDepth > MaxNestingDepth) return Array.Empty<Selector>();
+        if (string.IsNullOrWhiteSpace(arg)) return Array.Empty<Selector>();
         var parts = new List<Selector>();
         int start = 0, depth = 0;
         char quote = '\0';
@@ -548,17 +550,85 @@ public sealed class CssSelectorParser
                 if (c == '\\') { i++; continue; }
                 if (c is '"' or '\'') { quote = c; continue; }
                 if (c is '(' or '[') { depth++; continue; }
-                if (c is ')' or ']') { if (depth > 0) depth--; continue; }
+                if (c is ')' or ']')
+                {
+                    if (depth == 0) return Array.Empty<Selector>();
+                    depth--;
+                    continue;
+                }
                 if (c != ',' || depth > 0) continue;
             }
 
             var part = arg.AsSpan(start, i - start).Trim();
             start = i + 1;
-            if (part.IsEmpty) continue;
+            if (part.IsEmpty) return Array.Empty<Selector>();
             // "> a" becomes ":scope > a"; a bare "a" becomes ":scope a" (a descendant).
-            if (ParseChain((":scope " + part.ToString()).AsSpan(), nestingDepth) is { } chain) parts.Add(chain);
+            if (ParseChain((":scope " + part.ToString()).AsSpan(), nestingDepth) is not { } chain)
+                return Array.Empty<Selector>();
+            parts.Add(chain);
         }
+        if (quote != '\0' || depth != 0) return Array.Empty<Selector>();
         return parts.ToArray();
+    }
+
+    private static bool TryNormalizePseudoArg(PseudoClassType type, string arg, out string normalized)
+    {
+        normalized = string.Empty;
+        var span = arg.AsSpan().Trim();
+        if (span.IsEmpty) return false;
+
+        if (type == PseudoClassType.Dir)
+        {
+            if (span.Equals("ltr", StringComparison.OrdinalIgnoreCase)) { normalized = "ltr"; return true; }
+            if (span.Equals("rtl", StringComparison.OrdinalIgnoreCase)) { normalized = "rtl"; return true; }
+            return false;
+        }
+
+        if (type == PseudoClassType.Heading)
+        {
+            var levels = new List<string>();
+            int start = 0;
+            for (int i = 0; i <= span.Length; i++)
+            {
+                if (i < span.Length && span[i] != ',') continue;
+                var part = span.Slice(start, i - start).Trim();
+                start = i + 1;
+                if (part.Length != 1 || part[0] is < '1' or > '6') return false;
+                levels.Add(part.ToString());
+            }
+            if (levels.Count == 0) return false;
+            normalized = string.Join(',', levels);
+            return true;
+        }
+
+        // :lang(en, "de-*"): comma-separated identifiers or quoted strings, none empty.
+        var tags = new List<string>();
+        int s = 0;
+        char q = '\0';
+        for (int i = 0; i <= span.Length; i++)
+        {
+            if (i < span.Length)
+            {
+                char c = span[i];
+                if (q != '\0')
+                {
+                    if (c == '\\') i++;
+                    else if (c == q) q = '\0';
+                    continue;
+                }
+                if (c is '"' or '\'') { q = c; continue; }
+                if (c != ',') continue;
+            }
+            var raw = span.Slice(s, i - s).Trim();
+            s = i + 1;
+            if (raw.IsEmpty) return false;
+            string unquoted = Unquote(raw.ToString()).Trim().ToLowerInvariant();
+            if (unquoted.Length == 0) return false;
+            tags.Add(unquoted);
+        }
+        if (q != '\0' || tags.Count == 0) return false;
+        normalized = string.Join(',', tags);
+        return true;
     }
 
     // Finds the "of" keyword of :nth-child(An+B of S), returning its index or -1.
@@ -566,8 +636,12 @@ public sealed class CssSelectorParser
     {
         for (int i = 1; i + 2 < arg.Length; i++)
         {
-            if (char.IsWhiteSpace(arg[i - 1]) && (arg[i] is 'o' or 'O') && (arg[i + 1] is 'f' or 'F') && char.IsWhiteSpace(arg[i + 2]))
-                return i;
+            if (char.IsWhiteSpace(arg[i - 1]) && (arg[i] is 'o' or 'O') && (arg[i + 1] is 'f' or 'F'))
+            {
+                char next = arg[i + 2];
+                if (char.IsWhiteSpace(next) || next is '.' or '#' or '[' or ':' or '*')
+                    return i;
+            }
         }
         return -1;
     }
